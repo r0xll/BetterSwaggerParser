@@ -18,7 +18,9 @@ import java.util.Set;
  * </pre>
  *
  * A path-scoped value wins over a global one, so a generic name such as
- * {@code id} can carry a different real value for each resource. Later lines win
+ * {@code id} can carry a different real value for each resource. Values fill
+ * parameters and matching request-body fields (JSON keys, XML elements and
+ * attributes, e.g. inside a SOAP envelope). Later lines win
  * over earlier ones, so appending (e.g. an import) overrides.
  */
 public final class ParamValues {
@@ -63,15 +65,18 @@ public final class ParamValues {
         return new ParamValues(global, scoped);
     }
 
-    /** The endpoint with these values applied (path-scoped over global). */
+    /**
+     * The endpoint with these values applied (path-scoped over global) to its
+     * parameters and to matching request-body fields (JSON keys, XML elements).
+     */
     public Endpoint applyTo(Endpoint endpoint) {
         Map<String, String> forPath = scoped.get(endpoint.path());
-        if (forPath == null) {
-            return endpoint.withParamValues(global);
+        Map<String, String> merged = global;
+        if (forPath != null) {
+            merged = new LinkedHashMap<>(global);
+            merged.putAll(forPath);
         }
-        Map<String, String> merged = new LinkedHashMap<>(global);
-        merged.putAll(forPath);
-        return endpoint.withParamValues(merged);
+        return endpoint.withParamValues(merged).withBodyValues(merged);
     }
 
     public List<Endpoint> applyTo(List<Endpoint> endpoints) {

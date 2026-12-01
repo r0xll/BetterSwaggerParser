@@ -18,6 +18,7 @@ import io.github.r0xll.betterswagger.core.ParseResult;
 import io.github.r0xll.betterswagger.core.SpecException;
 import io.github.r0xll.betterswagger.core.SpecLoader;
 import io.github.r0xll.betterswagger.core.SpecParser;
+import io.github.r0xll.betterswagger.core.WsdlParser;
 
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
@@ -140,8 +141,8 @@ final class SwaggerTab {
 
         // File.
         JPanel filePanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        JButton chooseFile = new JButton("Choose spec / collection...");
-        chooseFile.setToolTipText("Swagger 2.0, OpenAPI 3.x (JSON/YAML) or a Postman collection (v2.x)");
+        JButton chooseFile = new JButton("Choose spec / collection / WSDL...");
+        chooseFile.setToolTipText("Swagger 2.0, OpenAPI 3.x (JSON/YAML), a Postman collection (v2.x) or a WSDL 1.1 file");
         chooseFile.addActionListener(e -> chooseFile());
         filePanel.add(chooseFile);
         JButton chooseEnvironment = new JButton("Postman environment...");
@@ -286,11 +287,17 @@ final class SwaggerTab {
     }
 
     /**
-     * Parse an OpenAPI/Swagger spec, a Postman collection, or a Postman environment
+     * Parse an OpenAPI/Swagger spec, a Postman collection or environment, or a WSDL
      * (detected from the content). Runs on the background worker.
      */
     private void parseBytes(byte[] data, String sourceUrl) {
         try {
+            if (WsdlParser.looksLikeXml(data)) {
+                lastCollection = null;
+                ParseResult result = new WsdlParser().parse(data, sourceUrl);
+                SwingUtilities.invokeLater(() -> applyParseResult(result));
+                return;
+            }
             JsonNode root = new SpecLoader().load(data);
             if (PostmanParser.isEnvironment(root)) {
                 applyEnvironment(PostmanParser.readEnvironment(root), PostmanParser.environmentName(root));
@@ -656,7 +663,7 @@ final class SwaggerTab {
     // ---- Dispatch actions (each runs the network part off-EDT) -----------
 
     private void sendSelectedToRepeater() {
-        dispatchEach("Repeater", (req, ep) -> dispatcher.sendToRepeater(req, ep.method() + " " + ep.path()));
+        dispatchEach("Repeater", (req, ep) -> dispatcher.sendToRepeater(req, repeaterName(ep)));
     }
 
     private void sendSelectedToIntruder() {
@@ -768,13 +775,22 @@ final class SwaggerTab {
         int count = endpoints.size();
         worker.submit("export OpenAPI", () -> {
             try {
-                String json = exporter.toJson(spec, baseUrl, endpoints);
-                Files.writeString(path, json);
-                setStatus("Exported " + count + " endpoint(s) to " + path.getFileName());
+                OpenApiExporter.Export export = exporter.export(spec, baseUrl, endpoints);
+                Files.writeString(path, export.json());
+                int skipped = export.skippedDuplicates();
+                setStatus("Exported " + (count - skipped) + " endpoint(s) to " + path.getFileName()
+                        + (skipped == 0 ? "." : "; " + skipped + " left out because OpenAPI allows one operation "
+                        + "per method and path (e.g. SOAP operations sharing one address)."));
             } catch (IOException ex) {
                 showError("Could not write OpenAPI file: " + ex.getMessage());
             }
         });
+    }
+
+    /** Repeater tab name: SOAP operations share one path, so they are named by operation. */
+    private String repeaterName(Endpoint ep) {
+        boolean soap = currentSpec != null && currentSpec.version() == ApiSpec.Version.WSDL_1_1;
+        return soap ? ep.summary() : ep.method() + " " + ep.path();
     }
 
     private boolean validateSelection(List<Endpoint> selected, String baseUrl) {

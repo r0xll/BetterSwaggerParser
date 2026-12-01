@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+                  xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/"
+                  xmlns:http="http://schemas.xmlsoap.org/wsdl/http/"
+                  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:tns="http://example.com/accounts"
+                  targetNamespace="http://example.com/accounts"
+                  name="AccountService">
+  <wsdl:types>
+    <xs:schema targetNamespace="http://example.com/accounts" elementFormDefault="qualified">
+      <xs:import namespace="http://example.com/ext" schemaLocation="https://attacker.example.net/ext.xsd"/>
+      <xs:simpleType name="Status">
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="ACTIVE&amp;&lt;x&gt;"/>
+          <xs:enumeration value="CLOSED"/>
+        </xs:restriction>
+      </xs:simpleType>
+      <xs:complexType name="Address">
+        <xs:sequence>
+          <xs:element name="street" type="xs:string"/>
+          <xs:element name="zip" type="xs:int" minOccurs="0"/>
+        </xs:sequence>
+        <xs:attribute name="kind" type="xs:string"/>
+      </xs:complexType>
+      <xs:complexType name="Node">
+        <xs:sequence>
+          <xs:element name="value" type="xs:string"/>
+          <xs:element name="next" type="tns:Node" minOccurs="0"/>
+        </xs:sequence>
+      </xs:complexType>
+      <xs:complexType name="BaseRequest">
+        <xs:sequence>
+          <xs:element name="requestId" type="xs:string"/>
+        </xs:sequence>
+      </xs:complexType>
+      <xs:element name="GetAccount">
+        <xs:complexType>
+          <xs:complexContent>
+            <xs:extension base="tns:BaseRequest">
+              <xs:sequence>
+                <xs:element name="accountId" type="xs:long"/>
+                <xs:element name="status" type="tns:Status"/>
+                <xs:element name="address" type="tns:Address"/>
+                <xs:element name="tree" type="tns:Node"/>
+                <xs:element ref="tns:Audit"/>
+                <xs:element name="bad&gt;name" type="xs:string"/>
+              </xs:sequence>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Audit" type="xs:boolean"/>
+      <xs:element name="AuthHeader">
+        <xs:complexType>
+          <xs:sequence><xs:element name="token" type="xs:string"/></xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Ping"><xs:complexType/></xs:element>
+    </xs:schema>
+  </wsdl:types>
+
+  <wsdl:message name="GetAccountIn"><wsdl:part name="parameters" element="tns:GetAccount"/></wsdl:message>
+  <wsdl:message name="AuthIn"><wsdl:part name="auth" element="tns:AuthHeader"/></wsdl:message>
+  <wsdl:message name="PingIn"><wsdl:part name="parameters" element="tns:Ping"/></wsdl:message>
+
+  <wsdl:portType name="AccountPort">
+    <wsdl:operation name="GetAccount"><wsdl:input message="tns:GetAccountIn"/></wsdl:operation>
+    <wsdl:operation name="Ping"><wsdl:input message="tns:PingIn"/></wsdl:operation>
+  </wsdl:portType>
+
+  <wsdl:binding name="AccountSoap" type="tns:AccountPort">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http" style="document"/>
+    <wsdl:operation name="GetAccount">
+      <soap:operation soapAction="http://example.com/accounts/GetAccount"/>
+      <wsdl:input>
+        <soap:body use="literal"/>
+        <soap:header message="tns:AuthIn" part="auth" use="literal"/>
+      </wsdl:input>
+    </wsdl:operation>
+    <wsdl:operation name="Ping">
+      <soap:operation soapAction=""/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+
+  <wsdl:binding name="AccountSoap12" type="tns:AccountPort">
+    <soap12:binding transport="http://schemas.xmlsoap.org/soap/http" style="document"/>
+    <wsdl:operation name="GetAccount">
+      <soap12:operation soapAction="urn:GetAccount"/>
+      <wsdl:input><soap12:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+    <wsdl:operation name="Ping">
+      <soap12:operation soapAction="urn:Ping"/>
+      <wsdl:input><soap12:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+
+  <wsdl:binding name="AccountHttp" type="tns:AccountPort">
+    <http:binding verb="GET"/>
+  </wsdl:binding>
+
+  <wsdl:service name="AccountService">
+    <wsdl:port name="AccountSoap" binding="tns:AccountSoap">
+      <soap:address location="https://api.example.com/services/Account.asmx"/>
+    </wsdl:port>
+    <wsdl:port name="AccountSoap12" binding="tns:AccountSoap12">
+      <soap12:address location="https://api.example.com/services/Account.asmx"/>
+    </wsdl:port>
+    <wsdl:port name="AccountHttpGet" binding="tns:AccountHttp">
+      <http:address location="https://api.example.com/services/Account.asmx"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

@@ -51,6 +51,20 @@ public final class Endpoint {
     public boolean hasBody() { return requestBody != null; }
 
     /**
+     * This endpoint with user-supplied values applied to request-body fields of the
+     * given names (JSON keys, XML elements and attributes). Returns {@code this}
+     * when there is no body or nothing matches.
+     */
+    public Endpoint withBodyValues(Map<String, String> values) {
+        if (!hasBody() || values == null || values.isEmpty()) {
+            return this;
+        }
+        String updated = BodyValues.apply(requestBody, requestContentType, values);
+        return updated.equals(requestBody) ? this
+                : new Endpoint(method, path, summary, parameters, security, updated, requestContentType);
+    }
+
+    /**
      * This endpoint with user-supplied values for parameters of the given names
      * (path, query, header and cookie; form fields live in the body). Lets a real
      * ID such as {@code petId=1337} replace the generated placeholder. Returns
