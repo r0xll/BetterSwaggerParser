@@ -177,7 +177,12 @@ public final class WsdlParser {
 
         XsdSamples.Writer body = schemas.new Writer();
         body.prefixes.putAll(header.prefixes); // share prefixes across header and body
-        List<Element> parts = message == null ? List.of() : wsdlChildren(message, "part");
+        List<Element> parts = message == null ? new ArrayList<>() : new ArrayList<>(wsdlChildren(message, "part"));
+        if (soapBody != null && soapBody.hasAttribute("parts")) {
+            // soap:body parts="..." lists the only parts that go in the body (others may be headers).
+            Set<String> bodyParts = Set.of(soapBody.getAttribute("parts").trim().split("\\s+"));
+            parts.removeIf(p -> !bodyParts.contains(p.getAttribute("name")));
+        }
         if (rpc) {
             String ns = soapBody == null ? "" : soapBody.getAttribute("namespace");
             if (XsdSamples.validName(opName)) {

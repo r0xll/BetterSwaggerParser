@@ -163,4 +163,49 @@ class WsdlParserTest {
         node.fieldNames().forEachRemaining(out::add);
         return out;
     }
+
+    private static String wsdl(String schemaBody, String message, String bindingInput) {
+        return "<definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\""
+                + " xmlns:soap=\"http://schemas.xmlsoap.org/wsdl/soap/\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\""
+                + " xmlns:tns=\"urn:t\" targetNamespace=\"urn:t\"><types>" + schemaBody + "</types>"
+                + message
+                + "<portType name=\"P\"><operation name=\"Op\"><input message=\"tns:In\"/></operation></portType>"
+                + "<binding name=\"Bn\" type=\"tns:P\"><soap:binding style=\"document\"/>"
+                + "<operation name=\"Op\"><soap:operation soapAction=\"x\"/><input>" + bindingInput + "</input></operation></binding>"
+                + "<service name=\"S\"><port name=\"Pt\" binding=\"tns:Bn\"><soap:address location=\"http://h.example.com/s\"/></port></service>"
+                + "</definitions>";
+    }
+
+    @Test
+    void attributesAreQualifiedWhenTheSchemaSaysSo() {
+        String schema = "<xs:schema targetNamespace=\"urn:t\" elementFormDefault=\"qualified\" attributeFormDefault=\"qualified\">"
+                + "<xs:import namespace=\"http://www.w3.org/XML/1998/namespace\"/>"
+                + "<xs:attribute name=\"version\" type=\"xs:int\"/>"
+                + "<xs:element name=\"Req\"><xs:complexType><xs:sequence><xs:element name=\"v\" type=\"xs:string\"/></xs:sequence>"
+                + "<xs:attribute name=\"id\" type=\"xs:string\"/>"
+                + "<xs:attribute name=\"plain\" type=\"xs:string\" form=\"unqualified\"/>"
+                + "<xs:attribute ref=\"tns:version\"/>"
+                + "<xs:attribute ref=\"xml:lang\"/>"
+                + "</xs:complexType></xs:element></xs:schema>";
+        String doc = wsdl(schema, "<message name=\"In\"><part name=\"p\" element=\"tns:Req\"/></message>",
+                "<soap:body use=\"literal\"/>");
+        String body = parse(doc).spec().endpoints().get(0).requestBody();
+        assertTrue(body.contains("<ns1:Req ns1:id=\"string\" plain=\"string\" ns1:version=\"0\" xml:lang=\"string\">"), body);
+        assertNotNull(SafeXml.parse(body), "xml:lang must not be bound to a generated prefix");
+    }
+
+    @Test
+    void soapBodyPartsLimitWhatGoesInTheBody() {
+        String schema = "<xs:schema targetNamespace=\"urn:t\" elementFormDefault=\"qualified\">"
+                + "<xs:element name=\"Auth\" type=\"xs:string\"/><xs:element name=\"Req\" type=\"xs:string\"/></xs:schema>";
+        String message = "<message name=\"In\"><part name=\"auth\" element=\"tns:Auth\"/><part name=\"body\" element=\"tns:Req\"/></message>";
+        String input = "<soap:body use=\"literal\" parts=\"body\"/><soap:header message=\"tns:In\" part=\"auth\" use=\"literal\"/>";
+        String env = parse(wsdl(schema, message, input)).spec().endpoints().get(0).requestBody();
+        assertTrue(env.contains("<soapenv:Header><ns1:Auth>string</ns1:Auth></soapenv:Header>"), env);
+        assertTrue(env.contains("<soapenv:Body><ns1:Req>string</ns1:Req></soapenv:Body>"), "only the listed part: " + env);
+
+        String none = parse(wsdl(schema, message, "<soap:body use=\"literal\" parts=\"\"/>")).spec()
+                .endpoints().get(0).requestBody();
+        assertTrue(none.contains("<soapenv:Body></soapenv:Body>"), "parts=\"\" means an empty body: " + none);
+    }
 }

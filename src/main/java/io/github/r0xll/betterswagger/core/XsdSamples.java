@@ -20,7 +20,9 @@ import java.util.regex.Pattern;
  * <p>Handles global and local elements ({@code ref}, {@code type}, inline types),
  * {@code elementFormDefault} / {@code form}, sequence / all / choice (first
  * branch), groups, complex-content extension and restriction, simple content,
- * attributes and attribute groups, and simple-type restrictions (first
+ * attributes (qualified per {@code form} / {@code attributeFormDefault}, and
+ * always for references to global attributes) and attribute groups, and
+ * simple-type restrictions (first
  * enumeration), lists and unions. Every element is emitted once, optional ones
  * included, so all fields are visible.
  *
@@ -32,6 +34,8 @@ import java.util.regex.Pattern;
 final class XsdSamples {
 
     static final String XSD_NS = "http://www.w3.org/2001/XMLSchema";
+    /** The namespace bound to the reserved "xml" prefix; it must never get another prefix. */
+    private static final String XML_NS = "http://www.w3.org/XML/1998/namespace";
     private static final Pattern NCNAME = Pattern.compile("[A-Za-z_][A-Za-z0-9._-]{0,199}");
     private static final int MAX_DEPTH = 12;
     private static final int MAX_ELEMENTS = 2_000;
@@ -46,6 +50,7 @@ final class XsdSamples {
     private final Map<QN, Def> simpleTypes = new HashMap<>();
     private final Map<QN, Def> groups = new HashMap<>();
     private final Map<QN, Def> attributeGroups = new HashMap<>();
+    private final Map<QN, Def> globalAttributes = new HashMap<>();
     private final Consumer<String> warn;
 
     XsdSamples(Consumer<String> warn) {
@@ -67,6 +72,7 @@ final class XsdSamples {
                 case "simpleType" -> simpleTypes.put(new QN(tns, name), def);
                 case "group" -> groups.put(new QN(tns, name), def);
                 case "attributeGroup" -> attributeGroups.put(new QN(tns, name), def);
+                case "attribute" -> globalAttributes.put(new QN(tns, name), def);
                 case "import", "include", "redefine" -> {
                     String location = child.getAttribute("schemaLocation");
                     if (!location.isEmpty()) {
@@ -310,22 +316,47 @@ final class XsdSamples {
             if (!"attribute".equals(a.getLocalName()) || "prohibited".equals(a.getAttribute("use"))) {
                 return;
             }
-            String name = a.hasAttribute("ref") ? localPart(a.getAttribute("ref")) : a.getAttribute("name");
+            String name;
+            String ns;
+            Element decl = a; // where the type, fixed and default values come from
+            if (a.hasAttribute("ref")) {
+                // A reference to a global attribute: always qualified by that attribute's namespace.
+                QN ref = resolve(a.getAttribute("ref"), a);
+                if (ref == null) {
+                    return;
+                }
+                name = ref.local();
+                ns = ref.ns().isEmpty() ? null : ref.ns();
+                Def global = globalAttributes.get(ref);
+                if (global != null) {
+                    decl = global.el();
+                }
+            } else {
+                // A local attribute: qualified per its form, else the schema's attributeFormDefault.
+                name = a.getAttribute("name");
+                Element schema = owningSchema(a);
+                String tns = schema == null ? "" : schema.getAttribute("targetNamespace");
+                String form = a.getAttribute("form");
+                boolean qualifiedAttr = "qualified".equals(form) || (form.isEmpty() && schema != null
+                        && "qualified".equals(schema.getAttribute("attributeFormDefault")));
+                ns = qualifiedAttr && !tns.isEmpty() ? tns : null;
+            }
             if (!validName(name)) {
                 return;
             }
             String value;
-            if (a.hasAttribute("fixed")) {
-                value = a.getAttribute("fixed");
-            } else if (a.hasAttribute("default")) {
-                value = a.getAttribute("default");
-            } else if (a.hasAttribute("type")) {
-                value = simpleOfType(a.getAttribute("type"), a, depth);
+            if (a.hasAttribute("fixed") || decl.hasAttribute("fixed")) {
+                value = a.hasAttribute("fixed") ? a.getAttribute("fixed") : decl.getAttribute("fixed");
+            } else if (a.hasAttribute("default") || decl.hasAttribute("default")) {
+                value = a.hasAttribute("default") ? a.getAttribute("default") : decl.getAttribute("default");
+            } else if (decl.hasAttribute("type")) {
+                value = simpleOfType(decl.getAttribute("type"), decl, depth);
             } else {
-                Element inline = child(a, "simpleType");
+                Element inline = child(decl, "simpleType");
                 value = inline != null ? simpleValue(new Def(inline, ctx.tns(), ctx.qualified()), depth) : "string";
             }
-            attrs.append(' ').append(name).append("=\"").append(escape(value)).append('"');
+            String qname = ns == null ? name : XML_NS.equals(ns) ? "xml:" + name : prefixFor(ns) + ":" + name;
+            attrs.append(' ').append(qname).append("=\"").append(escape(value)).append('"');
         }
 
         private Def complexBase(Element derivation) {
@@ -395,7 +426,10 @@ final class XsdSamples {
         }
 
         private String qualified(String name, String ns) {
-            return ns == null || ns.isEmpty() ? name : prefixFor(ns) + ":" + name;
+            if (ns == null || ns.isEmpty()) {
+                return name;
+            }
+            return XML_NS.equals(ns) ? "xml:" + name : prefixFor(ns) + ":" + name;
         }
 
         private boolean take() {
@@ -429,7 +463,8 @@ final class XsdSamples {
         int colon = text.indexOf(':');
         String prefix = colon > 0 ? text.substring(0, colon) : null;
         String local = colon > 0 ? text.substring(colon + 1) : text;
-        String ns = context.lookupNamespaceURI(prefix);
+        // The "xml" prefix is bound by the XML spec itself; DOM lookups do not return it.
+        String ns = "xml".equals(prefix) ? XML_NS : context.lookupNamespaceURI(prefix);
         return new QN(ns == null ? "" : ns, local);
     }
 
@@ -490,6 +525,16 @@ final class XsdSamples {
         for (Element c : children(parent)) {
             if (XSD_NS.equals(c.getNamespaceURI()) && localName.equals(c.getLocalName())) {
                 return c;
+            }
+        }
+        return null;
+    }
+
+    /** The xs:schema element a declaration belongs to, or null. */
+    private static Element owningSchema(Element e) {
+        for (Node n = e.getParentNode(); n != null; n = n.getParentNode()) {
+            if (n instanceof Element el && XSD_NS.equals(el.getNamespaceURI()) && "schema".equals(el.getLocalName())) {
+                return el;
             }
         }
         return null;
