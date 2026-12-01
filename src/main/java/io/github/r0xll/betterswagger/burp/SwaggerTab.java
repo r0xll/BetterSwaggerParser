@@ -21,6 +21,7 @@ import io.github.r0xll.betterswagger.core.SpecParser;
 import io.github.r0xll.betterswagger.core.WsdlParser;
 
 import javax.swing.DefaultComboBoxModel;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
@@ -109,6 +110,16 @@ final class SwaggerTab {
     // ---- UI construction -------------------------------------------------
 
     private void buildUi() {
+        // Text from a loaded document (titles, summaries, paths, operation names) is
+        // untrusted. Swing renders text starting with <html> as HTML, which could
+        // fetch remote images from outside Burp, so HTML rendering is turned off
+        // wherever such text is shown (BApp rule 1).
+        table.setDefaultRenderer(Object.class, new PlainTextCellRenderer());
+        DefaultListCellRenderer plainList = new DefaultListCellRenderer();
+        plainList.putClientProperty("html.disable", Boolean.TRUE);
+        baseUrlBox.setRenderer(plainList);
+        status.putClientProperty("html.disable", Boolean.TRUE);
+        environmentLabel.putClientProperty("html.disable", Boolean.TRUE);
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         table.setRowSorter(sorter);
         table.getSelectionModel().addListSelectionListener(e -> {
@@ -847,6 +858,13 @@ final class SwaggerTab {
                 case 3 -> e.security().isEmpty() ? "" : e.security().get(0).schemeName();
                 default -> "";
             };
+        }
+    }
+
+    /** Table cell renderer that never interprets cell text as HTML. */
+    private static final class PlainTextCellRenderer extends javax.swing.table.DefaultTableCellRenderer {
+        PlainTextCellRenderer() {
+            putClientProperty("html.disable", Boolean.TRUE);
         }
     }
 
