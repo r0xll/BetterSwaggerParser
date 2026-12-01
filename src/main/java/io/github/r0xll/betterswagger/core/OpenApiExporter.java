@@ -40,13 +40,25 @@ public final class OpenApiExporter {
     private final JsonNodeFactory nf = JsonNodeFactory.instance;
 
     /**
+     * An exported document, and how many endpoints were left out because OpenAPI
+     * allows only one operation per method and path (e.g. the operations of a SOAP
+     * port, which all share one POST address, or repeated Postman requests).
+     */
+    public record Export(String json, int skippedDuplicates) { }
+
+    /** @return a pretty-printed OpenAPI 3.0.3 JSON document (see {@link #export}) */
+    public String toJson(ApiSpec spec, String baseUrl, List<Endpoint> endpoints) {
+        return export(spec, baseUrl, endpoints).json();
+    }
+
+    /**
      * @param spec      the parsed spec (used for title/version)
      * @param baseUrl   the server URL to pin in {@code servers} (may be blank)
      * @param endpoints the operations to include (e.g. the user's selection, or
-     *                  all of {@code spec.endpoints()})
-     * @return a pretty-printed OpenAPI 3.0.3 JSON document
+     *                  all of {@code spec.endpoints()}); the first endpoint for a
+     *                  given method and path wins
      */
-    public String toJson(ApiSpec spec, String baseUrl, List<Endpoint> endpoints) {
+    public Export export(ApiSpec spec, String baseUrl, List<Endpoint> endpoints) {
         ObjectNode root = nf.objectNode();
         root.put("openapi", "3.0.3");
 
@@ -64,11 +76,17 @@ public final class OpenApiExporter {
         Map<String, SecurityRequirement> schemes = new LinkedHashMap<>();
 
         ObjectNode paths = root.putObject("paths");
+        int skipped = 0;
         for (Endpoint endpoint : endpoints) {
             ObjectNode pathItem = paths.has(endpoint.path())
                     ? (ObjectNode) paths.get(endpoint.path())
                     : paths.putObject(endpoint.path());
-            pathItem.set(endpoint.method().toLowerCase(Locale.ROOT), operation(endpoint, schemes));
+            String method = endpoint.method().toLowerCase(Locale.ROOT);
+            if (pathItem.has(method)) {
+                skipped++; // never silently overwrite an earlier operation
+                continue;
+            }
+            pathItem.set(method, operation(endpoint, schemes));
         }
 
         if (!schemes.isEmpty()) {
@@ -79,7 +97,7 @@ public final class OpenApiExporter {
         }
 
         try {
-            return mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root);
+            return new Export(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root), skipped);
         } catch (JsonProcessingException e) {
             // Serializing a tree we just built should never fail; surface it clearly.
             throw new SpecException("Could not serialize OpenAPI document: " + e.getMessage(), e);
