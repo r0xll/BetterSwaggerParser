@@ -21,7 +21,7 @@ final class SpecScanCheck implements PassiveScanCheck {
 
     @Override
     public String checkName() {
-        return "Exposed Swagger/OpenAPI definition";
+        return "Exposed API definition (OpenAPI / Swagger / WSDL)";
     }
 
     @Override
@@ -36,8 +36,8 @@ final class SpecScanCheck implements PassiveScanCheck {
         }
 
         AuditIssue issue = AuditIssue.auditIssue(
-                "Exposed Swagger/OpenAPI definition",
-                "The response appears to be a Swagger 2.0 or OpenAPI 3.x API definition. "
+                "Exposed API definition (OpenAPI / Swagger / WSDL)",
+                "The response appears to be an API definition (Swagger 2.0, OpenAPI 3.x or WSDL 1.1). "
                         + "An exposed definition discloses the API's endpoints, parameters and "
                         + "expected data shapes, which aids enumeration and targeted testing. "
                         + "You can import it with the BetterSwaggerParser tab to generate requests "

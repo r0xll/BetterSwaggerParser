@@ -1,9 +1,9 @@
 # BetterSwaggerParser
 
 A Burp Suite extension (Montoya API) that turns Swagger 2.0 / OpenAPI 3.0 / 3.1
-definitions and Postman collections into ready-to-send HTTP requests, so you can
-drive an API's whole surface through Repeater, Intruder, Organizer, the site map
-and the Scanner.
+definitions, Postman collections and SOAP WSDL files into ready-to-send HTTP
+requests, so you can drive an API's whole surface through Repeater, Intruder,
+Organizer, the site map and the Scanner.
 
 ## Features
 
@@ -18,6 +18,10 @@ and the Scanner.
   (inherited from folders and the collection). `{{variables}}` resolve from the
   environment first, then the collection; Postman `:path` variables become path
   parameters. Scripts are never executed.
+- **WSDL 1.1 (SOAP)**: one request per operation per SOAP 1.1 / 1.2 port, with
+  the right `SOAPAction` or `action` content type and a sample envelope generated
+  from the WSDL's XML Schemas (document and RPC style, SOAP headers, complex and
+  extended types, enumerations, attributes).
 - **Endpoint table** with a live filter, a selectable base URL (from the spec's
   `servers` / `host`+`basePath`, or a collection's hosts), and a custom-headers
   field applied to every request.
@@ -25,7 +29,9 @@ and the Scanner.
   OAuth 2.0 client-credentials or password grant with one-click token fetch.
   Switch profiles to replay the same requests as different users.
 - **Parameter values** for real IDs: `petId=1337` for every parameter with that
-  name, or `/users/{id} id=42` for one path only. **Fill from Proxy** harvests
+  name, or `/users/{id} id=42` for one path only. Values also fill matching
+  request-body fields: JSON keys and XML elements or attributes, so
+  `accountId=1337` fills `<ns1:accountId>` in a SOAP envelope. **Fill from Proxy** harvests
   real IDs from Proxy history; **Add path parameters** lists what needs a value;
   values can be **imported and exported**.
 - **Request preview** and one-click **Send to Repeater / Intruder / Organizer**,
@@ -64,6 +70,11 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
   never executed (only counted in a warning); variable expansion is bounded in
   depth and size; nesting and request counts are capped; warnings name variables
   but never print their values.
+- **XML is parsed with every XML attack closed**: WSDL files and XML bodies are
+  refused if they contain a DOCTYPE (no XXE, no entity-expansion bombs); external
+  entities, DTDs, schemas and XInclude are disabled; `wsdl:import` and schema
+  imports/includes are never fetched, only reported. Generated envelopes drop
+  element names that are not valid XML names and escape every value.
 - **OAuth 2.0 token responses** come from the server under test, so they are
   parsed with the same hardened loader; the token is length-capped, must be a
   single line, and is never logged.
@@ -138,11 +149,12 @@ normally without them.
 
 Open the **BetterSwaggerParser** tab and pick a source:
 
-- **File**: *Choose spec / collection...* takes Swagger 2.0, OpenAPI 3.x (JSON or
-  YAML) or a Postman collection export.
+- **File**: *Choose spec / collection / WSDL...* takes Swagger 2.0, OpenAPI 3.x
+  (JSON or YAML), a Postman collection export, or a WSDL 1.1 file.
 - **Paste**: paste the document and click *Parse pasted spec*.
-- **URL**: enter the spec's URL and click *Fetch via Burp* (it goes through
-  Burp, so upstream proxies and session rules apply).
+- **URL**: enter the spec's URL (e.g. `https://host/service.asmx?wsdl`) and click
+  *Fetch via Burp* (it goes through Burp, so upstream proxies and session rules
+  apply).
 - **Context menu**: right-click a Proxy / Repeater message whose response is a
   spec, then *Send to BetterSwaggerParser*.
 
@@ -186,6 +198,10 @@ petId=1337                 # every parameter named petId
   the application first so history has something to offer.
 - *Import...* / *Export...* save the values to a text file and load them back;
   imported lines win over earlier ones.
+- Values also fill **request-body fields** with the same name: JSON keys (a number
+  stays a number) and XML elements or attributes, matched by local name. For a
+  SOAP operation, look at the envelope in the preview and add e.g.
+  `accountId=1337`.
 
 The **Request preview** updates as you edit values, headers or the auth profile.
 
@@ -193,7 +209,8 @@ The **Request preview** updates as you edit values, headers or the auth profile.
 
 Select one or more endpoints (use the filter box to narrow the list) and:
 
-- **Send to Repeater / Intruder / Organizer**: one tab or item per endpoint.
+- **Send to Repeater / Intruder / Organizer**: one tab or item per endpoint (SOAP
+  operations are named after the operation).
 - **Add to Site map**: issues the requests through Burp and adds the responses.
 - **Active scan (Pro)**: queues the requests in a Burp active audit.
 
@@ -202,7 +219,10 @@ Select one or more endpoints (use the filter box to narrow the list) and:
 **Export as OpenAPI** writes the selected endpoints (or all of them) as an
 OpenAPI 3.0 JSON file with `servers` set to your base URL and your parameter
 values as typed examples. In Burp, start a new scan with **Import API
-definition** and choose that file. Configure authentication in the scan's own
+definition** and choose that file. OpenAPI allows one operation per method and
+path, so endpoints that share both (all operations of a SOAP port, repeated
+Postman requests) are exported once and the status line says how many were left
+out; scan SOAP operations from the tab with *Active scan* instead. Configure authentication in the scan's own
 settings: auth profiles apply to requests sent from the tab, not to the export.
 
 ## Tests
@@ -212,7 +232,8 @@ settings: auth profiles apply to requests sent from the tab, not to the export.
 ```
 
 The Burp-independent core (`io.github.r0xll.betterswagger.core`) is covered by
-JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1 and Postman fixtures, cyclic and
+JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman and WSDL fixtures, XXE and
+entity-expansion refusal, SOAP envelope generation, body-field values, cyclic and
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
 handling, parameter-value scoping, Proxy-history matching, and the OpenAPI export.

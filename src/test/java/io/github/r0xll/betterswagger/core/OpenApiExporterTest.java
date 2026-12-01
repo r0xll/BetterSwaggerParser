@@ -283,4 +283,15 @@ class OpenApiExporterTest {
             java.util.Locale.setDefault(saved);
         }
     }
+
+    @Test
+    void endpointsSharingMethodAndPathAreNotOverwritten() {
+        Endpoint first = new Endpoint("POST", "/svc", "first", List.of(), List.of(), "{\"a\":1}", "application/json");
+        Endpoint second = new Endpoint("POST", "/svc", "second", List.of(), List.of(), "{\"b\":2}", "application/json");
+        ApiSpec spec = new ApiSpec(ApiSpec.Version.OPENAPI_3_0, "D", List.of(), List.of(first, second));
+        OpenApiExporter.Export export = exporter.export(spec, "https://h.example.com", spec.endpoints());
+        assertEquals(1, export.skippedDuplicates());
+        assertEquals("first", loader.load(export.json()).at("/paths/~1svc/post/summary").asText(),
+                "the first endpoint is kept, not silently replaced by a later one");
+    }
 }

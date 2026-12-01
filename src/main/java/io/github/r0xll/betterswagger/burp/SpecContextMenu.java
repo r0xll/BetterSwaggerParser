@@ -28,19 +28,22 @@ final class SpecContextMenu implements ContextMenuItemsProvider {
 
     @Override
     public List<Component> provideMenuItems(ContextMenuEvent event) {
-        String candidate = extractSpecText(event);
+        String[] candidate = extractSpecText(event);
         if (candidate == null) {
             return List.of();
         }
         List<Component> items = new ArrayList<>();
         JMenuItem item = new JMenuItem("Send to BetterSwaggerParser");
-        item.addActionListener(e -> tab.importFromText(candidate, null));
+        item.addActionListener(e -> tab.importFromText(candidate[0], candidate[1]));
         items.add(item);
         return items;
     }
 
-    /** Pull a spec-looking body out of the selected/editor message, else null. */
-    private String extractSpecText(ContextMenuEvent event) {
+    /**
+     * Pull a spec-looking body out of the selected/editor message, with its request
+     * URL (so relative servers and SOAP addresses resolve), else null.
+     */
+    private String[] extractSpecText(ContextMenuEvent event) {
         // Prefer the message currently open in an editor.
         Optional<?> editor = event.messageEditorRequestResponse();
         if (editor.isPresent()) {
@@ -49,7 +52,7 @@ final class SpecContextMenu implements ContextMenuItemsProvider {
             if (rr != null && rr.hasResponse()) {
                 String body = rr.response().bodyToString();
                 if (SpecDetector.looksLikeSpec(body)) {
-                    return body;
+                    return new String[]{body, rr.request().url()};
                 }
             }
         }
@@ -58,7 +61,7 @@ final class SpecContextMenu implements ContextMenuItemsProvider {
             if (rr.hasResponse()) {
                 String body = rr.response().bodyToString();
                 if (SpecDetector.looksLikeSpec(body)) {
-                    return body;
+                    return new String[]{body, rr.request().url()};
                 }
             }
         }
