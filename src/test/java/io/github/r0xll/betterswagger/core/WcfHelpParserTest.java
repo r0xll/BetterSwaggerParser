@@ -117,6 +117,19 @@ class WcfHelpParserTest {
     }
 
     @Test
+    void anonymousTrailingWildcardStaysEditable() {
+        String feed = "<feed xmlns=\"http://www.w3.org/2005/Atom\">" + entry("Files", "/files/*", "GET")
+                + entry("Root", "*", "GET") + entry("Clash", "/c/{wildcard}/*", "GET") + "</feed>";
+        List<Endpoint> eps = parse(feed).spec().endpoints();
+        assertEquals("/files/{wildcard}", eps.get(0).path());
+        assertEquals(Param.Location.PATH, param(eps.get(0), "wildcard").in());
+        Endpoint deep = eps.get(0).withParamValues(Map.of("wildcard", "report.pdf"));
+        assertEquals("GET /Svc/files/report.pdf HTTP/1.1", requestLine(deep, "https://h.example/Svc"));
+        assertEquals("/{wildcard}", eps.get(1).path());
+        assertEquals("/c/{wildcard}/{wildcard2}", eps.get(2).path());
+    }
+
+    @Test
     void jsonBodyWithExampleLink() {
         Endpoint create = named(feed(null).spec(), "CreateOrder");
         assertEquals("POST", create.method());

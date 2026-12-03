@@ -336,8 +336,12 @@ public final class WcfHelpParser {
     /** Path with variables normalized to {@code {name}}; null on an unusable variable. */
     private static String pathTemplate(String pathPart, List<Param> params, Set<String> names) {
         String path = pathPart;
-        if (path.endsWith("/*")) {
-            path = path.substring(0, path.length() - 1); // trailing wildcard segment
+        String wildcard = null;
+        if (path.endsWith("/*") || "*".equals(path)) {
+            // An anonymous trailing wildcard matches the rest of the path: keep it as an
+            // editable path parameter rather than dropping it.
+            path = path.substring(0, path.length() - 1);
+            wildcard = "wildcard";
         }
         StringBuilder out = new StringBuilder();
         Matcher m = VARIABLE.matcher(path);
@@ -355,6 +359,15 @@ public final class WcfHelpParser {
             }
         }
         out.append(path.substring(last));
+        if (wildcard != null) {
+            String name = wildcard;
+            for (int i = 2; names.contains(name.toLowerCase(Locale.ROOT)); i++) {
+                name = wildcard + i;
+            }
+            names.add(name.toLowerCase(Locale.ROOT));
+            out.append('{').append(name).append('}');
+            params.add(new Param(name, Param.Location.PATH, true, DEFAULT_VALUE));
+        }
         return out.length() == 0 ? "/" : out.toString();
     }
 
