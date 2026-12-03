@@ -5,7 +5,7 @@ plugins {
 group = "io.github.r0xll"
 // Overridable from CI so the jar name matches the release tag, e.g.
 // `./gradlew build -PreleaseVersion=1.2.3`. Defaults to the baseline version.
-version = (findProperty("releaseVersion") as String? ?: "1.3.0")
+version = (findProperty("releaseVersion") as String? ?: "1.4.0")
 
 java {
     toolchain {

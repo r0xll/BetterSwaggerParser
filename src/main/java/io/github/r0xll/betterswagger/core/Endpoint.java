@@ -19,6 +19,7 @@ public final class Endpoint {
     private final List<SecurityRequirement> security;
     private final String requestBody;
     private final String requestContentType;
+    private final String requestExampleRef;
 
     public Endpoint(String method,
                     String path,
@@ -27,6 +28,22 @@ public final class Endpoint {
                     List<SecurityRequirement> security,
                     String requestBody,
                     String requestContentType) {
+        this(method, path, summary, parameters, security, requestBody, requestContentType, null);
+    }
+
+    /**
+     * @param requestExampleRef path, relative to the base URL, of a server-provided
+     *                          example request body (a WCF help page's example
+     *                          link), or null
+     */
+    public Endpoint(String method,
+                    String path,
+                    String summary,
+                    List<Param> parameters,
+                    List<SecurityRequirement> security,
+                    String requestBody,
+                    String requestContentType,
+                    String requestExampleRef) {
         this.method = method;
         this.path = path;
         this.summary = summary == null ? "" : summary;
@@ -34,6 +51,7 @@ public final class Endpoint {
         this.security = security == null ? List.of() : Collections.unmodifiableList(security);
         this.requestBody = requestBody;
         this.requestContentType = requestContentType;
+        this.requestExampleRef = requestExampleRef;
     }
 
     public String method() { return method; }
@@ -51,6 +69,17 @@ public final class Endpoint {
     public boolean hasBody() { return requestBody != null; }
 
     /**
+     * Path, relative to the base URL, where the service publishes an example body
+     * for this operation (see {@link WcfHelpParser}); null when there is none.
+     */
+    public String requestExampleRef() { return requestExampleRef; }
+
+    /** This endpoint with a different request body (e.g. a fetched example). */
+    public Endpoint withRequestBody(String body, String contentType) {
+        return new Endpoint(method, path, summary, parameters, security, body, contentType, requestExampleRef);
+    }
+
+    /**
      * This endpoint with user-supplied values applied to request-body fields of the
      * given names (JSON keys, XML elements and attributes). Returns {@code this}
      * when there is no body or nothing matches.
@@ -61,7 +90,8 @@ public final class Endpoint {
         }
         String updated = BodyValues.apply(requestBody, requestContentType, values);
         return updated.equals(requestBody) ? this
-                : new Endpoint(method, path, summary, parameters, security, updated, requestContentType);
+                : new Endpoint(method, path, summary, parameters, security, updated, requestContentType,
+                        requestExampleRef);
     }
 
     /**
@@ -86,7 +116,8 @@ public final class Endpoint {
             }
         }
         return changed
-                ? new Endpoint(method, path, summary, updated, security, requestBody, requestContentType)
+                ? new Endpoint(method, path, summary, updated, security, requestBody, requestContentType,
+                        requestExampleRef)
                 : this;
     }
 }

@@ -41,7 +41,11 @@ public final class WsdlParser {
     }
 
     public ParseResult parse(byte[] data, String sourceUrl) {
-        Document doc = SafeXml.parse(data);
+        return parse(SafeXml.parse(data), sourceUrl);
+    }
+
+    /** Parse an already (safely) parsed document; see {@link XmlSpecs}. */
+    ParseResult parse(Document doc, String sourceUrl) {
         Element root = doc.getDocumentElement();
         if (WSDL2_NS.equals(root.getNamespaceURI())) {
             throw new SpecException("WSDL 2.0 is not supported; use the service's WSDL 1.1 definition.");

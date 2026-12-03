@@ -18,23 +18,36 @@ public final class Param {
     private final String exampleValue;
     private final ObjectNode schema;
     private final boolean userValue;
+    private final boolean sentByDefault;
 
     public Param(String name, Location in, boolean required, String exampleValue) {
         this(name, in, required, exampleValue, null);
     }
 
     public Param(String name, Location in, boolean required, String exampleValue, ObjectNode schema) {
-        this(name, in, required, exampleValue, schema, false);
+        this(name, in, required, exampleValue, schema, false, true);
+    }
+
+    /**
+     * An optional parameter known only from free-text documentation (e.g. a filter
+     * listed in a WCF help page's description). It is offered for values, Proxy
+     * harvesting and the OpenAPI export, but left out of built requests until the
+     * user gives it a value, because sending every documented filter would change
+     * what the request does.
+     */
+    public static Param documented(String name, Location in, String hint) {
+        return new Param(name, in, false, hint, null, false, false);
     }
 
     private Param(String name, Location in, boolean required, String exampleValue,
-                  ObjectNode schema, boolean userValue) {
+                  ObjectNode schema, boolean userValue, boolean sentByDefault) {
         this.name = name;
         this.in = in;
         this.required = required;
         this.exampleValue = exampleValue == null ? "" : exampleValue;
         this.schema = schema == null ? SchemaSanitizer.stringSchema() : schema.deepCopy();
         this.userValue = userValue;
+        this.sentByDefault = sentByDefault;
     }
 
     public String name() { return name; }
@@ -52,8 +65,17 @@ public final class Param {
      */
     public boolean hasUserValue() { return userValue; }
 
+    /**
+     * False for a {@link #documented} parameter: it goes into a request only once
+     * the user has given it a value.
+     */
+    public boolean sentByDefault() { return sentByDefault; }
+
+    /** True when a built request should carry this parameter. */
+    public boolean included() { return sentByDefault || userValue; }
+
     /** The same parameter with a value supplied by the user, e.g. a real ID. */
     public Param withExampleValue(String value) {
-        return new Param(name, in, required, value, schema, true);
+        return new Param(name, in, required, value, schema, true, sentByDefault);
     }
 }
