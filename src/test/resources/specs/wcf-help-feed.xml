@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">Service help page for OrderService</title>
+  <id>http://localhost:8080/OrderService/help</id>
+  <updated>2026-11-23T14:54:05Z</updated>
+  <link rel="self" href="http://localhost:8080/OrderService/help"/>
+  <entry>
+    <id>http://tmpuri.org/GetOrderCount</id>
+    <title type="text">OrderService: GetOrderCount</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><table border="5">
+      <tr><td>UriTemplate</td><td>http://localhost:8080/OrderService/Orders/{Region}/Count</td></tr>
+      <tr><td>Method</td><td>GET</td></tr>
+      <tr><td>Response Format</td><td>Json</td></tr>
+      <tr><td>Response Schema</td><td><a href="http://localhost:8080/OrderService/help/GetOrderCount/response/schema">http://localhost:8080/OrderService/help/GetOrderCount/response/schema</a></td></tr>
+      <tr><td>Response Example</td><td><a href="http://localhost:8080/OrderService/help/GetOrderCount/response/example">http://localhost:8080/OrderService/help/GetOrderCount/response/example</a></td></tr>
+      <tr><td>Description</td><td>Returns the number of orders in the region.<br/><dl><dt>Optional parameters:</dt><li>ParentOnly=&lt;0|1&gt; : only parent orders. (default:0)</li><li>Filters...</li><li>Statistics=1</li><dl><dt>Supported filters:</dt><dd>Customer=</dd><dd>Direction=&lt;Inbound/Outbound&gt;</dd><dd>Expire=&lt;2013-12-31T14:01:00&gt; : rfc 3339 format</dd><dd>OrderNumber=xxx ; all orders linked to this one</dd><dd>Status=&lt;100&gt;</dd></dl><dt>Sample output:</dt><dt>{</dt><dd>"Status": "ok",</dd><dd>"Count": 109,</dd><dt>}</dt></dl><hr/><table><tr><th>Permission</th><th>Access</th></tr><tbody><tr><td>Orders</td><td>View</td></tr></tbody></table></td></tr>
+    </table></div></content>
+  </entry>
+  <entry>
+    <id>http://tmpuri.org/CreateOrder</id>
+    <title type="text">OrderService: CreateOrder</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><table border="5">
+      <tr><td>UriTemplate</td><td>http://localhost:8080/OrderService/Orders</td></tr>
+      <tr><td>Method</td><td>POST</td></tr>
+      <tr><td>Request Format</td><td>Json</td></tr>
+      <tr><td>Request Schema</td><td><a href="http://localhost:8080/OrderService/help/CreateOrder/request/schema">schema</a></td></tr>
+      <tr><td>Request Example</td><td><a href="http://localhost:8080/OrderService/help/CreateOrder/request/example">example</a></td></tr>
+      <tr><td>Response Format</td><td>Json</td></tr>
+      <tr><td>Description</td><td>Creates an order.</td></tr>
+    </table></div></content>
+  </entry>
+  <entry>
+    <id>http://tmpuri.org/SearchOrders</id>
+    <title type="text">OrderService: SearchOrders</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><table border="5">
+      <tr><td>UriTemplate</td><td>http://localhost:8080/OrderService/Orders?customer={customerId}&amp;format=json&amp;page={page=2}</td></tr>
+      <tr><td>Method</td><td>GET</td></tr>
+      <tr><td>Response Example</td><td><a href="http://localhost:8080/OrderService/help/SearchOrders/response/example">example</a></td></tr>
+    </table></div></content>
+  </entry>
+  <entry>
+    <id>http://tmpuri.org/GetFile</id>
+    <title type="text">OrderService: GetFile</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><table border="5">
+      <tr><td>UriTemplate</td><td>http://localhost:8080/OrderService/Files/{*path}</td></tr>
+      <tr><td>Method</td><td>GET</td></tr>
+      <tr><td>Response Example</td><td><a href="http://localhost:8080/OrderService/help/GetFile/response/example">example</a></td></tr>
+    </table></div></content>
+  </entry>
+  <entry>
+    <id>http://tmpuri.org/UpdateOrder</id>
+    <title type="text">OrderService: UpdateOrder</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><table border="5">
+      <tr><td>UriTemplate</td><td>http://localhost:8080/OrderService/Orders/{id}</td></tr>
+      <tr><td>Method</td><td>PUT</td></tr>
+      <tr><td>Request Format</td><td>Xml</td></tr>
+      <tr><td>Request Example</td><td><a href="http://evil.example/OrderService/help/UpdateOrder/request/example">example</a></td></tr>
+      <tr><td>Response Example</td><td><a href="http://localhost:8080/OrderService/help/UpdateOrder/response/example">example</a></td></tr>
+    </table></div></content>
+  </entry>
+  <entry>
+    <id>http://tmpuri.org/DeleteOrder</id>
+    <title type="text">OrderService: DeleteOrder</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="html">&lt;table&gt;&lt;tr&gt;&lt;td&gt;UriTemplate&lt;/td&gt;&lt;td&gt;http://localhost:8080/OrderService/Orders/{id}&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Method&lt;/td&gt;&lt;td&gt;DELETE&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Response Example&lt;/td&gt;&lt;td&gt;&lt;a href="http://localhost:8080/OrderService/help/DeleteOrder/response/example"&gt;example&lt;/a&gt;&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;</content>
+  </entry>
+  <entry>
+    <id>urn:uuid:5c1c2d3e-0000-0000-0000-000000000001</id>
+    <title type="text">Release notes</title>
+    <updated>2026-11-23T14:54:05Z</updated>
+    <content type="text">Not an operation.</content>
+  </entry>
+</feed>

@@ -66,6 +66,9 @@ public final class RequestBuilder {
         Map<String, String> headers = new LinkedHashMap<>();
 
         for (Param p : endpoint.parameters()) {
+            if (!p.included()) {
+                continue; // documented-only parameter the user has not given a value
+            }
             switch (p.in()) {
                 case PATH -> path = path.replace("{" + p.name() + "}", encode(p.exampleValue()));
                 case QUERY -> query.add(encode(p.name()) + "=" + encode(p.exampleValue()));

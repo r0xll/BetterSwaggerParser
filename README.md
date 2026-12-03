@@ -1,8 +1,8 @@
 # BetterSwaggerParser
 
 A Burp Suite extension (Montoya API) that turns Swagger 2.0 / OpenAPI 3.0 / 3.1
-definitions, Postman collections and SOAP WSDL files into ready-to-send HTTP
-requests, so you can drive an API's whole surface through Repeater, Intruder,
+definitions, Postman collections, SOAP WSDL files and WCF REST help feeds into
+ready-to-send HTTP requests, so you can drive an API's whole surface through Repeater, Intruder,
 Organizer, the site map and the Scanner.
 
 ## Features
@@ -22,6 +22,12 @@ Organizer, the site map and the Scanner.
   the right `SOAPAction` or `action` content type and a sample envelope generated
   from the WSDL's XML Schemas (document and RPC style, SOAP headers, complex and
   extended types, enumerations, attributes).
+- **WCF REST help feeds** (the Atom `/help` page of WCF REST Starter Kit
+  services): one request per operation from its `UriTemplate` and method, with
+  path and query variables as parameters. `Name=<value>` filters listed in an
+  operation's description become optional query parameters, sent once you give
+  them a value. *Fetch examples* loads the service's own example request bodies
+  through Burp.
 - **Endpoint table** with a live filter, a selectable base URL (from the spec's
   `servers` / `host`+`basePath`, or a collection's hosts), and a custom-headers
   field applied to every request.
@@ -43,7 +49,7 @@ Organizer, the site map and the Scanner.
   typed examples (your values included); request bodies get a schema inferred
   from their example.
 - **Passive detection** of exposed API definitions: responses that are Swagger /
-  OpenAPI documents are flagged as an informational scan issue (no extra traffic).
+  OpenAPI documents, WSDLs or WCF REST help feeds are flagged as an informational scan issue (no extra traffic).
 
 ## Security model
 
@@ -70,11 +76,15 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
   never executed (only counted in a warning); variable expansion is bounded in
   depth and size; nesting and request counts are capped; warnings name variables
   but never print their values.
-- **XML is parsed with every XML attack closed**: WSDL files and XML bodies are
+- **XML is parsed with every XML attack closed**: WSDL files, WCF help feeds and XML bodies are
   refused if they contain a DOCTYPE (no XXE, no entity-expansion bombs); external
   entities, DTDs, schemas and XInclude are disabled; `wsdl:import` and schema
   imports/includes are never fetched, only reported. Generated envelopes drop
   element names that are not valid XML names and escape every value.
+- **WCF help feeds never choose where requests go**: their links are not
+  followed while parsing. *Fetch examples* requests only the example's path
+  under the base URL you picked, and keeps a response only if it parses as XML
+  (same hardened parser) or JSON.
 - **OAuth 2.0 token responses** come from the server under test, so they are
   parsed with the same hardened loader; the token is length-capped, must be a
   single line, and is never logged.
@@ -150,9 +160,11 @@ normally without them.
 Open the **BetterSwaggerParser** tab and pick a source:
 
 - **File**: *Choose spec / collection / WSDL...* takes Swagger 2.0, OpenAPI 3.x
-  (JSON or YAML), a Postman collection export, or a WSDL 1.1 file.
+  (JSON or YAML), a Postman collection export, a WSDL 1.1 file, or a saved WCF
+  REST help feed.
 - **Paste**: paste the document and click *Parse pasted spec*.
-- **URL**: enter the spec's URL (e.g. `https://host/service.asmx?wsdl`) and click
+- **URL**: enter the spec's URL (e.g. `https://host/service.asmx?wsdl` or
+  `https://host/Service/help` for a WCF REST service) and click
   *Fetch via Burp* (it goes through Burp, so upstream proxies and session rules
   apply).
 - **Context menu**: right-click a Proxy / Repeater message whose response is a
@@ -162,6 +174,13 @@ For a **Postman collection**, also load its environment with *Postman
 environment...* (before or after the collection). Environment values override
 the collection's variables; *Clear environment* drops them. Loading or clearing
 an environment re-parses the collection.
+
+For a **WCF REST help feed**, the base URL defaults to the address you fetched it
+from without `/help`. The feed itself usually names the server's internal address
+(e.g. `http://localhost:18371/Service`), which is offered as a second choice.
+Operations with a request body start with an empty placeholder: pick the base URL
+and click *Fetch examples* to load the service's example bodies through Burp. A
+single `<entry>` copied out of a feed can be pasted too.
 
 Check the **Warnings** tab after loading: it lists external `$ref`s that were
 not fetched, undefined Postman variables, ignored scripts, and base URLs on a
@@ -198,6 +217,11 @@ petId=1337                 # every parameter named petId
   the application first so history has something to offer.
 - *Import...* / *Export...* save the values to a text file and load them back;
   imported lines win over earlier ones.
+- **Documented filters** (WCF help feeds): parameters read from an operation's
+  description, such as `Status=<100>`, are left out of requests until you give
+  them a value here (`Status=100`, or `/Queue/{QueueName}/Count Status=100`).
+  *Fill from Proxy* also picks up values seen in history. They are always listed
+  in the OpenAPI export.
 - Values also fill **request-body fields** with the same name: JSON keys (a number
   stays a number) and XML elements or attributes, matched by local name. For a
   SOAP operation, look at the envelope in the preview and add e.g.
@@ -232,7 +256,7 @@ settings: auth profiles apply to requests sent from the tab, not to the export.
 ```
 
 The Burp-independent core (`io.github.r0xll.betterswagger.core`) is covered by
-JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman and WSDL fixtures, XXE and
+JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman, WSDL and WCF help-feed fixtures, XXE and
 entity-expansion refusal, SOAP envelope generation, body-field values, cyclic and
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token

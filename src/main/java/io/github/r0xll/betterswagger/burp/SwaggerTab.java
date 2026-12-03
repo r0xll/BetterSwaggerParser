@@ -18,7 +18,8 @@ import io.github.r0xll.betterswagger.core.ParseResult;
 import io.github.r0xll.betterswagger.core.SpecException;
 import io.github.r0xll.betterswagger.core.SpecLoader;
 import io.github.r0xll.betterswagger.core.SpecParser;
-import io.github.r0xll.betterswagger.core.WsdlParser;
+import io.github.r0xll.betterswagger.core.WcfHelpParser;
+import io.github.r0xll.betterswagger.core.XmlSpecs;
 
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
@@ -95,6 +96,7 @@ final class SwaggerTab {
     // Auth profiles: edited and read on the EDT only. Index 0 of the box is "None".
     private final List<AuthProfile> authProfiles = new ArrayList<>();
     private final JComboBox<String> authBox = new JComboBox<>(new String[]{"None"});
+    private final JButton fetchExamplesButton = new JButton("Fetch examples");
 
     SwaggerTab(MontoyaApi api, BackgroundWorker worker, RequestDispatcher dispatcher) {
         this.api = api;
@@ -153,7 +155,8 @@ final class SwaggerTab {
         // File.
         JPanel filePanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         JButton chooseFile = new JButton("Choose spec / collection / WSDL...");
-        chooseFile.setToolTipText("Swagger 2.0, OpenAPI 3.x (JSON/YAML), a Postman collection (v2.x) or a WSDL 1.1 file");
+        chooseFile.setToolTipText("Swagger 2.0, OpenAPI 3.x (JSON/YAML), a Postman collection (v2.x), a WSDL 1.1 "
+                + "file or a WCF REST help feed (Atom)");
         chooseFile.addActionListener(e -> chooseFile());
         filePanel.add(chooseFile);
         JButton chooseEnvironment = new JButton("Postman environment...");
@@ -193,6 +196,11 @@ final class SwaggerTab {
         baseUrlRow.add(authBox);
         baseUrlRow.add(button("Profiles...", this::openAuthProfiles));
         baseUrlRow.add(button("Get token", this::refreshActiveToken));
+        fetchExamplesButton.setToolTipText("WCF REST: fetch the service's example request bodies from its help "
+                + "pages, through Burp, from the base URL above.");
+        fetchExamplesButton.addActionListener(e -> fetchRequestExamples());
+        fetchExamplesButton.setVisible(false);
+        baseUrlRow.add(fetchExamplesButton);
         baseUrlRow.add(new JLabel("Filter:"));
         baseUrlRow.add(filterField);
         filterField.getDocument().addDocumentListener(new SimpleDocListener(this::applyFilter));
@@ -298,14 +306,14 @@ final class SwaggerTab {
     }
 
     /**
-     * Parse an OpenAPI/Swagger spec, a Postman collection or environment, or a WSDL
-     * (detected from the content). Runs on the background worker.
+     * Parse an OpenAPI/Swagger spec, a Postman collection or environment, a WSDL or a
+     * WCF REST help feed (detected from the content). Runs on the background worker.
      */
     private void parseBytes(byte[] data, String sourceUrl) {
         try {
-            if (WsdlParser.looksLikeXml(data)) {
+            if (XmlSpecs.looksLikeXml(data)) {
                 lastCollection = null;
-                ParseResult result = new WsdlParser().parse(data, sourceUrl);
+                ParseResult result = XmlSpecs.parse(data, sourceUrl);
                 SwingUtilities.invokeLater(() -> applyParseResult(result));
                 return;
             }
@@ -362,6 +370,74 @@ final class SwaggerTab {
         setStatus(spec.title() + " — " + spec.endpoints().size() + " endpoint(s), "
                 + spec.version());
         previewArea.setText("");
+        fetchExamplesButton.setVisible(spec.endpoints().stream().anyMatch(e -> e.requestExampleRef() != null));
+    }
+
+    private static final int MAX_EXAMPLE_FETCHES = 500;
+
+    /**
+     * WCF REST: replace the empty body placeholders with the service's own example
+     * bodies. Each example is fetched through Burp (rule 5) on the worker (rule 3)
+     * from the user's base URL plus the example's path under the service, so the feed
+     * cannot point the fetch at another host. Responses are validated as XML or JSON.
+     */
+    private void fetchRequestExamples() {
+        ApiSpec spec = currentSpec;
+        if (spec == null) {
+            return;
+        }
+        String baseUrl = currentBaseUrl();
+        if (baseUrl.isEmpty()) {
+            showError("Select or enter a base URL first.");
+            return;
+        }
+        setStatus("Fetching example bodies via Burp...");
+        worker.submit("fetch wcf examples", () -> {
+            List<Endpoint> updated = new ArrayList<>(spec.endpoints());
+            int fetched = 0;
+            int failed = 0;
+            int attempts = 0;
+            for (int i = 0; i < updated.size() && attempts < MAX_EXAMPLE_FETCHES; i++) {
+                Endpoint ep = updated.get(i);
+                if (ep.requestExampleRef() == null) {
+                    continue;
+                }
+                if (Thread.currentThread().isInterrupted()) {
+                    return; // extension unloading
+                }
+                attempts++;
+                try {
+                    HttpRequestResponse rr = api.http().sendRequest(
+                            HttpRequest.httpRequestFromUrl(WcfHelpParser.exampleUrl(baseUrl, ep)));
+                    if (!rr.hasResponse() || rr.response().statusCode() / 100 != 2) {
+                        failed++;
+                        continue;
+                    }
+                    updated.set(i, WcfHelpParser.withRequestExample(ep, rr.response().body().getBytes()));
+                    fetched++;
+                } catch (RuntimeException ex) {
+                    failed++;
+                }
+            }
+            int ok = fetched;
+            int bad = failed;
+            SwingUtilities.invokeLater(() -> {
+                if (currentSpec != spec) {
+                    return; // another document was loaded meanwhile
+                }
+                currentSpec = new ApiSpec(spec.version(), spec.title(), spec.baseUrls(), updated);
+                int[] rows = table.getSelectedRows();
+                tableModel.setEndpoints(updated);
+                for (int row : rows) {
+                    if (row < table.getRowCount()) {
+                        table.addRowSelectionInterval(row, row);
+                    }
+                }
+                updatePreview();
+                status.setText("Fetched " + ok + " example bod" + (ok == 1 ? "y" : "ies")
+                        + (bad > 0 ? "; " + bad + " could not be fetched or were not XML / JSON." : "."));
+            });
+        });
     }
 
     // ---- Selection / preview --------------------------------------------
@@ -800,8 +876,9 @@ final class SwaggerTab {
 
     /** Repeater tab name: SOAP operations share one path, so they are named by operation. */
     private String repeaterName(Endpoint ep) {
-        boolean soap = currentSpec != null && currentSpec.version() == ApiSpec.Version.WSDL_1_1;
-        return soap ? ep.summary() : ep.method() + " " + ep.path();
+        boolean named = currentSpec != null && (currentSpec.version() == ApiSpec.Version.WSDL_1_1
+                || currentSpec.version() == ApiSpec.Version.WCF_REST_HELP) && !ep.summary().isBlank();
+        return named ? ep.summary() : ep.method() + " " + ep.path();
     }
 
     private boolean validateSelection(List<Endpoint> selected, String baseUrl) {
