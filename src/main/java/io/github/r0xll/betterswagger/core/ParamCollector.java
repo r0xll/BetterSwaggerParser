@@ -51,7 +51,8 @@ final class ParamCollector {
             // OpenAPI 3 nests the schema; Swagger 2.0 inlines type/format/enum on the parameter.
             JsonNode schemaSource = p.has("schema") ? p.get("schema") : p;
             byKey.put(loc + ":" + name, new Param(name, loc, required, example,
-                    SchemaSanitizer.sanitize(schemaSource, refs)));
+                    SchemaSanitizer.sanitize(schemaSource, refs))
+                    .withConstraints(SchemaSnapshot.of(schemaSource, refs)));
         }
     }
 

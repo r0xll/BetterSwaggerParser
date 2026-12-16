@@ -34,13 +34,15 @@ public final class BetterSwaggerParser implements BurpExtension {
         // background threads are always cleaned up on unload (BApp rule 4).
         api.extension().registerUnloadingHandler(new UnloadHandler(worker, () -> onEdt(tab::saveUiNow)));
 
-        // Passive detection of exposed API definitions (issues no new requests).
+        // Passive detection of exposed API definitions, and of responses carrying data
+        // the loaded definition does not document (both issue no new requests).
         // Burp Scanner is not present in Community Edition, so this registration
         // may be unavailable there; guard it so the rest of the extension (parsing,
         // Repeater/Intruder/Organizer/Site map, OpenAPI export) still loads and
         // works on any edition.
         try {
             api.scanner().registerPassiveScanCheck(new SpecScanCheck(), ScanCheckType.PER_REQUEST);
+            api.scanner().registerPassiveScanCheck(new ResponseSchemaCheck(tab.loadedSpec()), ScanCheckType.PER_REQUEST);
         } catch (RuntimeException e) {
             api.logging().logToOutput(NAME + ": passive spec detection is unavailable "
                     + "(Burp Scanner requires Burp Suite Professional). All other features "

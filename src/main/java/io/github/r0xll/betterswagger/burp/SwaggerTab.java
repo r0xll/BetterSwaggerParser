@@ -103,6 +103,7 @@ final class SwaggerTab {
     private final BulkSender sender;
     private final JTabbedPane lowerTabs = new JTabbedPane();
     private final CoveragePanel coverage;
+    private final LoadedSpec loadedSpec = new LoadedSpec();
 
     // State kept in the Burp project file.
     private final ProjectState state;
@@ -123,6 +124,16 @@ final class SwaggerTab {
 
     JComponent component() {
         return root;
+    }
+
+    /** The loaded document and base URL, for the passive response check. */
+    LoadedSpec loadedSpec() {
+        return loadedSpec;
+    }
+
+    /** Publish the current document and base URL to the passive check (EDT). */
+    private void publishSpec() {
+        loadedSpec.publish(currentSpec, currentBaseUrl());
     }
 
     // ---- UI construction -------------------------------------------------
@@ -157,7 +168,10 @@ final class SwaggerTab {
         // Save edits to the project file, debounced.
         headersArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
         paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
-        baseUrlBox.addActionListener(e -> saveTimer.restart());
+        baseUrlBox.addActionListener(e -> {
+            saveTimer.restart();
+            publishSpec();
+        });
 
         JSplitPane centre = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
                 new JScrollPane(table),
@@ -277,6 +291,21 @@ final class SwaggerTab {
         matrixButton.setToolTipText("Send the selected endpoints once per auth profile and with no credentials, "
                 + "and compare the responses (BOLA / BFLA).");
         panel.add(matrixButton);
+        JButton tests = new JButton("Tests \u25BE");
+        tests.setToolTipText("Schema-driven negative tests and mass-assignment probes for the selected endpoints.");
+        javax.swing.JPopupMenu testsMenu = new javax.swing.JPopupMenu();
+        javax.swing.JMenuItem negative = new javax.swing.JMenuItem("Negative tests (break each documented constraint)");
+        negative.addActionListener(e -> runNegativeTests());
+        testsMenu.add(negative);
+        javax.swing.JMenuItem mass = new javax.swing.JMenuItem("Mass assignment (readOnly / response-only fields)");
+        mass.addActionListener(e -> runMassAssignment(false));
+        testsMenu.add(mass);
+        javax.swing.JMenuItem massCommon = new javax.swing.JMenuItem(
+                "Mass assignment + common privilege fields (role, isAdmin, ...)");
+        massCommon.addActionListener(e -> runMassAssignment(true));
+        testsMenu.add(massCommon);
+        tests.addActionListener(e -> testsMenu.show(tests, 0, tests.getHeight()));
+        panel.add(tests);
         panel.add(button("Export as OpenAPI", this::exportAsOpenApi));
         panel.add(status);
         return panel;
@@ -409,6 +438,7 @@ final class SwaggerTab {
                 + spec.version());
         previewArea.setText("");
         fetchExamplesButton.setVisible(spec.endpoints().stream().anyMatch(e -> e.requestExampleRef() != null));
+        publishSpec();
     }
 
     private static final int MAX_EXAMPLE_FETCHES = 500;
@@ -464,6 +494,7 @@ final class SwaggerTab {
                     return; // another document was loaded meanwhile
                 }
                 currentSpec = new ApiSpec(spec.version(), spec.title(), spec.baseUrls(), updated);
+                publishSpec();
                 int[] rows = table.getSelectedRows();
                 tableModel.setEndpoints(updated);
                 for (int row : rows) {
@@ -923,17 +954,66 @@ final class SwaggerTab {
         if (!validateSelection(selected, baseUrl)) {
             return;
         }
-        Map<String, String> headers = parseHeaders();
-        AuthValues auth = activeAuth();
-        String profile = activeProfile() == null ? "None" : activeProfile().name();
-        List<BulkSender.Job> jobs = new ArrayList<>();
-        for (Endpoint ep : withParamValues(selected)) {
-            try {
-                jobs.add(new BulkSender.Job(ep, profile, -1, -1, dispatcher.toHttpRequest(ep, baseUrl, headers, auth)));
-            } catch (RuntimeException ex) {
-                api.logging().logToError("Failed to build request for " + ep.method() + " " + ep.path(), ex);
-            }
+        startResponses(TestRuns.collect(withParamValues(selected), target(baseUrl, activeProfileLabel())));
+    }
+
+    /** Negative tests: one request per broken constraint (EDT; sends on a pool). */
+    private void runNegativeTests() {
+        if (results.running()) {
+            showError("A run is already in progress: stop it under Results first.");
+            return;
         }
+        List<Endpoint> selected = selectedEndpoints();
+        String baseUrl = currentBaseUrl();
+        if (!validateSelection(selected, baseUrl)) {
+            return;
+        }
+        List<BulkSender.Job> jobs = TestRuns.negative(withParamValues(selected), target(baseUrl, activeProfileLabel()),
+                io.github.r0xll.betterswagger.core.NegativeTests.DEFAULT_PER_ENDPOINT);
+        if (jobs.isEmpty()) {
+            showError("No documented constraints to break on the selected endpoints.");
+            return;
+        }
+        if (jobs.size() >= TestRuns.MAX_NEGATIVE_JOBS) {
+            setStatus("Negative tests capped at " + TestRuns.MAX_NEGATIVE_JOBS + " requests: select fewer endpoints "
+                    + "to cover the rest.");
+        }
+        startResponses(jobs);
+    }
+
+    /** Mass assignment: the body plus fields the client should not set (EDT; sends on a pool). */
+    private void runMassAssignment(boolean includeCommon) {
+        if (results.running()) {
+            showError("A run is already in progress: stop it under Results first.");
+            return;
+        }
+        List<Endpoint> selected = selectedEndpoints();
+        String baseUrl = currentBaseUrl();
+        if (!validateSelection(selected, baseUrl)) {
+            return;
+        }
+        List<BulkSender.Job> jobs = TestRuns.massAssignment(withParamValues(selected), currentSpec.endpoints(),
+                target(baseUrl, activeProfileLabel()), includeCommon);
+        if (jobs.isEmpty()) {
+            showError("None of the selected endpoints writes a JSON object (POST / PUT / PATCH with a JSON body)"
+                    + (includeCommon ? "." : ", or no readOnly / response-only fields were found: try the "
+                    + "variant with common privilege fields."));
+            return;
+        }
+        startResponses(jobs);
+    }
+
+    private String activeProfileLabel() {
+        return activeProfile() == null ? "None" : activeProfile().name();
+    }
+
+    private TestRuns.Target target(String baseUrl, String profile) {
+        return new TestRuns.Target(dispatcher, baseUrl, parseHeaders(), activeAuth(), profile,
+                msg -> api.logging().logToError(msg));
+    }
+
+    /** Start a run whose results go to the Responses table (EDT). */
+    private void startResponses(List<BulkSender.Job> jobs) {
         if (jobs.isEmpty() || !confirmRun(jobs.size())) {
             return;
         }
@@ -1042,6 +1122,7 @@ final class SwaggerTab {
                 }
             }
             currentSpec = new ApiSpec(spec.version(), spec.title(), spec.baseUrls(), merged);
+            publishSpec();
             tableModel.setEndpoints(merged);
             selectEndpoints(observed);
             status.setText("Added " + added + " observed endpoint(s) to the list (not saved with the project).");
@@ -1082,18 +1163,12 @@ final class SwaggerTab {
                 Endpoint ep = values.applyTo(probe.endpoint());
                 try {
                     jobs.add(new BulkSender.Job(ep, profile + " @ " + probe.version(), -1, -1,
-                            dispatcher.toHttpRequest(ep, probe.baseUrl(), headers, auth)));
+                            dispatcher.toHttpRequest(ep, probe.baseUrl(), headers, auth), TestRuns.schemaCheck(ep)));
                 } catch (RuntimeException ex) {
                     api.logging().logToError("Failed to build probe for " + ep.method() + " " + ep.path(), ex);
                 }
             }
-            if (jobs.isEmpty() || !confirmRun(jobs.size())) {
-                return;
-            }
-            lowerTabs.setSelectedComponent(results.component());
-            BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
-                    results::acceptResponse, results::finished);
-            results.beginResponses(run);
+            startResponses(jobs);
         }
 
         @Override

@@ -1,8 +1,11 @@
 package io.github.r0xll.betterswagger.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -77,7 +80,7 @@ public final class SpecParser {
         }
 
         ApiSpec spec = new ApiSpec(version, title, baseUrls, endpoints);
-        return new ParseResult(spec, warnings);
+        return new ParseResult(spec, new ArrayList<>(new java.util.LinkedHashSet<>(warnings))); // refs are revisited
     }
 
     private Endpoint buildEndpoint(String method,
@@ -120,8 +123,75 @@ public final class SpecParser {
 
         List<SecurityRequirement> security = resolveSecurity(operation, root, schemes);
 
+        ObjectNode requestSchema = contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json")
+                ? SchemaSnapshot.of(requestSchemaSource(operation, version, refs), refs) : null;
         return new Endpoint(method, path, summary, params, security, body, contentType)
-                .withDeprecated(operation.path("deprecated").asBoolean(false));
+                .withDeprecated(operation.path("deprecated").asBoolean(false))
+                .withSchemas(requestSchema, responseSchemas(operation, version, refs));
+    }
+
+    static final int MAX_RESPONSE_SCHEMAS = 20;
+
+    /** The JSON request body's raw schema: the Swagger 2.0 body parameter's, or the OpenAPI 3 JSON media type's. */
+    private static JsonNode requestSchemaSource(JsonNode operation, ApiSpec.Version version, RefResolver refs) {
+        if (version == ApiSpec.Version.SWAGGER_2) {
+            JsonNode params = operation.get("parameters");
+            if (params != null && params.isArray()) {
+                for (JsonNode raw : params) {
+                    JsonNode p = refs.resolve(raw);
+                    if (p != null && "body".equalsIgnoreCase(p.path("in").asText(""))) {
+                        return p.get("schema");
+                    }
+                }
+            }
+            return null;
+        }
+        JsonNode requestBody = refs.resolve(operation.get("requestBody"));
+        return requestBody == null ? null : jsonMediaSchema(requestBody.get("content"));
+    }
+
+    /** Documented JSON response schemas by status key, capped. */
+    private static Map<String, ObjectNode> responseSchemas(JsonNode operation, ApiSpec.Version version,
+                                                           RefResolver refs) {
+        Map<String, ObjectNode> out = new LinkedHashMap<>();
+        JsonNode responses = operation.get("responses");
+        if (responses == null || !responses.isObject()) {
+            return out;
+        }
+        Iterator<Map.Entry<String, JsonNode>> it = responses.fields();
+        while (it.hasNext() && out.size() < MAX_RESPONSE_SCHEMAS) {
+            Map.Entry<String, JsonNode> e = it.next();
+            String key = e.getKey().trim();
+            if (!key.matches("(?i)[1-5](?:[0-9]{2}|xx)|default")) {
+                continue;
+            }
+            JsonNode response = refs.resolve(e.getValue());
+            if (response == null || !response.isObject()) {
+                continue;
+            }
+            JsonNode schema = version == ApiSpec.Version.SWAGGER_2
+                    ? response.get("schema") : jsonMediaSchema(response.get("content"));
+            ObjectNode snapshot = SchemaSnapshot.of(schema, refs);
+            if (snapshot != null) {
+                out.put(key.toUpperCase(Locale.ROOT), snapshot);
+            }
+        }
+        return out;
+    }
+
+    /** The schema of the first JSON media type in an OpenAPI 3 {@code content} map. */
+    private static JsonNode jsonMediaSchema(JsonNode content) {
+        if (content == null || !content.isObject()) {
+            return null;
+        }
+        Iterator<Map.Entry<String, JsonNode>> it = content.fields();
+        while (it.hasNext()) {
+            Map.Entry<String, JsonNode> e = it.next();
+            if (e.getKey().toLowerCase(Locale.ROOT).contains("json") && e.getValue().isObject()) {
+                return e.getValue().get("schema");
+            }
+        }
+        return null;
     }
 
     private BodyResult extractOas3Body(JsonNode requestBody, ExampleGenerator examples) {

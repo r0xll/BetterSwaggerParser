@@ -1,7 +1,10 @@
 package io.github.r0xll.betterswagger.core;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -21,6 +24,8 @@ public final class Endpoint {
     private final String requestContentType;
     private final String requestExampleRef;
     private final boolean deprecated;
+    private final ObjectNode requestSchema;
+    private final Map<String, ObjectNode> responseSchemas;
 
     public Endpoint(String method,
                     String path,
@@ -45,12 +50,14 @@ public final class Endpoint {
                     String requestBody,
                     String requestContentType,
                     String requestExampleRef) {
-        this(method, path, summary, parameters, security, requestBody, requestContentType, requestExampleRef, false);
+        this(method, path, summary, parameters, security, requestBody, requestContentType, requestExampleRef, false,
+                null, Map.of());
     }
 
     private Endpoint(String method, String path, String summary, List<Param> parameters,
                      List<SecurityRequirement> security, String requestBody, String requestContentType,
-                     String requestExampleRef, boolean deprecated) {
+                     String requestExampleRef, boolean deprecated, ObjectNode requestSchema,
+                     Map<String, ObjectNode> responseSchemas) {
         this.method = method;
         this.path = path;
         this.summary = summary == null ? "" : summary;
@@ -60,6 +67,46 @@ public final class Endpoint {
         this.requestContentType = requestContentType;
         this.requestExampleRef = requestExampleRef;
         this.deprecated = deprecated;
+        this.requestSchema = requestSchema;
+        this.responseSchemas = responseSchemas;
+    }
+
+    /**
+     * The JSON request body's schema as a {@link SchemaSnapshot} (constraints kept),
+     * or null when the document gives none. A copy.
+     */
+    public ObjectNode requestSchema() { return requestSchema == null ? null : requestSchema.deepCopy(); }
+
+    ObjectNode requestSchemaNode() { return requestSchema; }
+
+    /** Documented JSON response schemas by status key ({@code 200}, {@code 2XX}, {@code default}); copies. */
+    public Map<String, ObjectNode> responseSchemas() {
+        Map<String, ObjectNode> out = new LinkedHashMap<>();
+        responseSchemas.forEach((k, v) -> out.put(k, v.deepCopy()));
+        return out;
+    }
+
+    Map<String, ObjectNode> responseSchemaNodes() { return responseSchemas; }
+
+    /** This endpoint with request / response schema snapshots attached (copied in). */
+    public Endpoint withSchemas(ObjectNode request, Map<String, ObjectNode> responses) {
+        Map<String, ObjectNode> copy = new LinkedHashMap<>();
+        if (responses != null) {
+            responses.forEach((k, v) -> {
+                if (k != null && v != null) {
+                    copy.put(k, v.deepCopy());
+                }
+            });
+        }
+        return new Endpoint(method, path, summary, parameters, security, requestBody, requestContentType,
+                requestExampleRef, deprecated, request == null ? null : request.deepCopy(),
+                Collections.unmodifiableMap(copy));
+    }
+
+    /** This endpoint with different parameters (everything else kept). */
+    public Endpoint withParameters(List<Param> params) {
+        return new Endpoint(method, path, summary, params, security, requestBody, requestContentType,
+                requestExampleRef, deprecated, requestSchema, responseSchemas);
     }
 
     /** True when the document marks the operation deprecated (often still served, and less tested). */
@@ -67,7 +114,7 @@ public final class Endpoint {
 
     public Endpoint withDeprecated(boolean value) {
         return value == deprecated ? this : new Endpoint(method, path, summary, parameters, security, requestBody,
-                requestContentType, requestExampleRef, value);
+                requestContentType, requestExampleRef, value, requestSchema, responseSchemas);
     }
 
     public String method() { return method; }
@@ -93,7 +140,7 @@ public final class Endpoint {
     /** This endpoint with a different request body (e.g. a fetched example). */
     public Endpoint withRequestBody(String body, String contentType) {
         return new Endpoint(method, path, summary, parameters, security, body, contentType, requestExampleRef,
-                deprecated);
+                deprecated, requestSchema, responseSchemas);
     }
 
     /**
@@ -108,7 +155,7 @@ public final class Endpoint {
         String updated = BodyValues.apply(requestBody, requestContentType, values);
         return updated.equals(requestBody) ? this
                 : new Endpoint(method, path, summary, parameters, security, updated, requestContentType,
-                        requestExampleRef, deprecated);
+                        requestExampleRef, deprecated, requestSchema, responseSchemas);
     }
 
     /**
@@ -134,7 +181,7 @@ public final class Endpoint {
         }
         return changed
                 ? new Endpoint(method, path, summary, updated, security, requestBody, requestContentType,
-                        requestExampleRef, deprecated)
+                        requestExampleRef, deprecated, requestSchema, responseSchemas)
                 : this;
     }
 }

@@ -47,6 +47,15 @@ Organizer, the site map and the Scanner.
   profile and with no credentials, compare each response with a baseline user's,
   and flag *same as baseline* and *no auth needed* cells. Export the matrix as CSV
   for the report.
+- **Negative tests**: one request per documented constraint broken (below
+  `minimum`, above `maxLength`, outside the `enum`, malformed `format`, wrong
+  type, `null`, missing required field); 5xx and 2xx answers are flagged.
+- **Mass assignment** (API3, BOPLA): re-send write operations with `readOnly`
+  and response-only properties (`role`, `balance`, `ownerId`...) added, and flag
+  values the response echoes back.
+- **Response checks**: every collected response is compared with its documented
+  schema (undocumented, secret-looking or write-only properties, wrong types),
+  and a passive scan check (Pro) does the same for Proxy traffic.
 - **Coverage** (API9, improper inventory): compare the document with Proxy
   history for the target and list undocumented (*shadow*) endpoints, calls to
   other API versions, documented operations never exercised, and deprecated ones
@@ -110,6 +119,13 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
   included) are stored in the Burp project, never in Burp's global preferences,
   so they live and die with the engagement's project. A saved document is parsed
   again on load with the same hardened parsers.
+- **Negative tests stay proof-level**: values break the document's own
+  constraints (bounds, lengths, enums, formats, types) and carry no injection
+  payloads; `pattern` regexes from the document are never kept or evaluated.
+  Runs are capped (40 requests per endpoint, 5,000 per run) and confirmed above 500.
+- **The passive response check sends nothing**: it reads the response Burp
+  already has, parses at most 2 MiB with tight limits, and escapes every property
+  name before putting it in the issue's HTML.
 - Credentials synthesized from a spec are **placeholders only**; real ones come
   from an auth profile, custom headers or parameter values (trusted GUI input).
 
@@ -291,6 +307,41 @@ override every profile). Tick **findings only** to hide the rest, select a cell 
 see its exchange, and **Export matrix CSV...** for the report. The verdicts are
 heuristics: confirm each finding in Repeater.
 
+### Tests: negative inputs, mass assignment, response checks
+
+Select endpoints, then pick from **Tests ▾**. Both runs go to **Results** with the
+active auth profile, thread count and delay; the *Profile / test* column says what
+each request tests and **Note** gives the verdict.
+
+- **Negative tests** builds one request per documented constraint on each
+  parameter and JSON body property (nested objects included): below `minimum` /
+  at `exclusiveMinimum`, above `maximum`, int32 / int64 overflow, a decimal for an
+  integer, shorter than `minLength`, longer than `maxLength` (or 10,000 chars
+  when unbounded), a value outside the `enum`, a malformed `email` / `uuid` /
+  `date-time` / `uri`, the wrong JSON type, `null`, and each required property
+  left out. Notes: **5xx: unhandled input** (look for stack traces, then try
+  real payloads in Repeater) and **2xx: invalid input accepted** (server-side
+  validation missing).
+- **Mass assignment** sends each selected POST / PUT / PATCH with a JSON body
+  plus properties the client should not control: `readOnly` properties of the
+  request schema, and properties that only appear in the resource's response
+  schema (from the same operation or the matching `GET`). Values are chosen to be
+  recognisable (`role: admin` or the most privileged `enum` value,
+  `balance: 999999`, `ownerId: 1`). The variant **+ common privilege fields** also
+  adds `role`, `isAdmin`, `permissions`, `ownerId`, `tenantId`, `plan`... Notes:
+  **reflected: role=admin** when the response echoes an injected value, or
+  **2xx: accepted** — then `GET` the resource to confirm the change stuck.
+- **Response checks** run on every collected response (Send & collect, version
+  probes, tests): the JSON body is compared with the operation's documented
+  response schema (exact status, then `2XX`, then `default`). The note lists
+  undocumented properties, write-only properties returned (e.g. `password`),
+  wrong types, values outside an `enum` and missing required properties;
+  secret-looking names (`passwordHash`, `apiKey`, `ssn`, `refresh_token`...) are
+  named. With Burp Pro, the passive check **API response contains undocumented
+  data** reports the same for Proxy traffic to the base URL's host (Low when a
+  secret-looking or write-only property is returned, otherwise Information;
+  OWASP API3:2023, CWE-213).
+
 ### Coverage: what the document leaves out
 
 Browse the application through Burp first, then open **Coverage** and click
@@ -346,7 +397,8 @@ entity-expansion refusal, SOAP envelope generation, body-field values, cyclic an
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
 handling, parameter-value scoping, Proxy-history matching, the OpenAPI export,
-the auth-matrix verdicts, CSV escaping, spec-vs-traffic coverage and version probes, Intruder payload positions and saved-state
+the auth-matrix verdicts, CSV escaping, spec-vs-traffic coverage and version probes, schema snapshots,
+negative tests, mass-assignment probes, response-schema checks, Intruder payload positions and saved-state
 encoding. The bulk sender, the results / matrix
 models and the Proxy-history scan are also exercised headless against fakes.
 
