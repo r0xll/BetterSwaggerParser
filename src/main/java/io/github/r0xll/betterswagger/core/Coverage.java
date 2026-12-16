@@ -250,6 +250,11 @@ public final class Coverage {
         return out.toString();
     }
 
+    /** True for a path to a static file (script, style, image, font...). */
+    static boolean isStatic(String path) {
+        return STATIC.matcher(path).matches();
+    }
+
     static boolean idLike(String segment) {
         if (segment.isEmpty() || VERSION.matcher(segment).matches()) {
             return false;

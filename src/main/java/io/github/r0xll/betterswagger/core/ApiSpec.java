@@ -4,13 +4,16 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Parsed representation of a Swagger 2.0 / OpenAPI 3.0 / 3.1 document: a title,
+ * Parsed representation of an API document (OpenAPI, Postman, WSDL, HAR, GraphQL, OData...): a title,
  * the candidate base URLs the operations can target, and the flat list of
  * endpoints. Purely data; contains no Burp objects.
  */
 public final class ApiSpec {
 
-    public enum Version { SWAGGER_2, OPENAPI_3_0, OPENAPI_3_1, POSTMAN_2, WSDL_1_1, WCF_REST_HELP }
+    public enum Version {
+        SWAGGER_2, OPENAPI_3_0, OPENAPI_3_1, POSTMAN_2, WSDL_1_1, WCF_REST_HELP,
+        HAR, INSOMNIA_4, BRUNO, GRAPHQL, ODATA, WCF_AJAX
+    }
 
     private final Version version;
     private final String title;

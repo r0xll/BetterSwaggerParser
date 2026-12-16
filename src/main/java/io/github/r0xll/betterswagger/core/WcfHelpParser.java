@@ -334,6 +334,23 @@ public final class WcfHelpParser {
     // ---- UriTemplate ---------------------------------------------------------
 
     /** Path with variables normalized to {@code {name}}; null on an unusable variable. */
+    /**
+     * An endpoint from a WCF UriTemplate relative to the service ({@code Data/{id}?x={X}}),
+     * or null when the template is malformed. Used by the .NET 4 help page parser.
+     */
+    static Endpoint templateEndpoint(String name, String method, String template) {
+        String t = template.startsWith("/") ? template : "/" + template;
+        int q = t.indexOf('?');
+        List<Param> params = new java.util.ArrayList<>();
+        Set<String> names = new java.util.HashSet<>();
+        String path = pathTemplate(q < 0 ? t : t.substring(0, q), params, names);
+        if (path == null || (q >= 0 && !queryTemplate(t.substring(q + 1), params, names))) {
+            return null;
+        }
+        boolean body = BODY_METHODS.contains(method);
+        return new Endpoint(method, path, name, params, List.of(), body ? "" : null, body ? "application/xml" : null);
+    }
+
     private static String pathTemplate(String pathPart, List<Param> params, Set<String> names) {
         String path = pathPart;
         String wildcard = null;
