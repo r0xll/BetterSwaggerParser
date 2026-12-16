@@ -102,6 +102,7 @@ final class SwaggerTab {
     private final ResultsPanel results;
     private final BulkSender sender;
     private final JTabbedPane lowerTabs = new JTabbedPane();
+    private final CoveragePanel coverage;
 
     // State kept in the Burp project file.
     private final ProjectState state;
@@ -114,6 +115,7 @@ final class SwaggerTab {
         this.dispatcher = dispatcher;
         this.results = new ResultsPanel(api, worker, dispatcher);
         this.sender = new BulkSender(api, worker);
+        this.coverage = new CoveragePanel(api, worker, new CoverageHost());
         this.state = new ProjectState(api);
         saveTimer.setRepeats(false);
         buildUi();
@@ -256,6 +258,7 @@ final class SwaggerTab {
         lowerTabs.addTab("Request preview", new JScrollPane(previewArea));
         lowerTabs.addTab("Warnings", new JScrollPane(warningsArea));
         lowerTabs.addTab("Results", results.component());
+        lowerTabs.addTab("Coverage", coverage.component());
         return lowerTabs;
     }
 
@@ -1006,6 +1009,97 @@ final class SwaggerTab {
         BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
                 results::acceptMatrix, results::finished);
         results.beginMatrix(run, endpoints, columns, baseline, anonymous);
+    }
+
+    /** Callbacks from the Coverage tab (EDT). */
+    private final class CoverageHost implements CoveragePanel.Host {
+        @Override
+        public ApiSpec spec() {
+            return currentSpec;
+        }
+
+        @Override
+        public String baseUrl() {
+            return currentBaseUrl();
+        }
+
+        @Override
+        public void addEndpoints(List<Endpoint> observed) {
+            ApiSpec spec = currentSpec;
+            if (spec == null) {
+                return;
+            }
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (Endpoint ep : spec.endpoints()) {
+                known.add(ep.method() + " " + ep.path());
+            }
+            List<Endpoint> merged = new ArrayList<>(spec.endpoints());
+            int added = 0;
+            for (Endpoint ep : observed) {
+                if (known.add(ep.method() + " " + ep.path())) {
+                    merged.add(ep);
+                    added++;
+                }
+            }
+            currentSpec = new ApiSpec(spec.version(), spec.title(), spec.baseUrls(), merged);
+            tableModel.setEndpoints(merged);
+            selectEndpoints(observed);
+            status.setText("Added " + added + " observed endpoint(s) to the list (not saved with the project).");
+        }
+
+        @Override
+        public void selectEndpoints(List<Endpoint> wanted) {
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            for (Endpoint ep : wanted) {
+                keys.add(ep.method() + " " + ep.path());
+            }
+            table.clearSelection();
+            int first = -1;
+            for (int view = 0; view < table.getRowCount(); view++) {
+                Endpoint ep = tableModel.endpointAt(table.convertRowIndexToModel(view));
+                if (keys.contains(ep.method() + " " + ep.path())) {
+                    table.addRowSelectionInterval(view, view);
+                    first = first < 0 ? view : first;
+                }
+            }
+            if (first >= 0) {
+                table.scrollRectToVisible(table.getCellRect(first, 0, true));
+            }
+        }
+
+        @Override
+        public void sendProbes(List<io.github.r0xll.betterswagger.core.Coverage.Probe> probes) {
+            if (results.running()) {
+                showError("A run is already in progress: stop it under Results first.");
+                return;
+            }
+            Map<String, String> headers = parseHeaders();
+            AuthValues auth = activeAuth();
+            String profile = activeProfile() == null ? "None" : activeProfile().name();
+            ParamValues values = paramValues();
+            List<BulkSender.Job> jobs = new ArrayList<>();
+            for (var probe : probes) {
+                Endpoint ep = values.applyTo(probe.endpoint());
+                try {
+                    jobs.add(new BulkSender.Job(ep, profile + " @ " + probe.version(), -1, -1,
+                            dispatcher.toHttpRequest(ep, probe.baseUrl(), headers, auth)));
+                } catch (RuntimeException ex) {
+                    api.logging().logToError("Failed to build probe for " + ep.method() + " " + ep.path(), ex);
+                }
+            }
+            if (jobs.isEmpty() || !confirmRun(jobs.size())) {
+                return;
+            }
+            lowerTabs.setSelectedComponent(results.component());
+            BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
+                    results::acceptResponse, results::finished);
+            results.beginResponses(run);
+        }
+
+        @Override
+        public void error(String message) {
+            showError(message);
+        }
     }
 
     private boolean confirmRun(int requests) {

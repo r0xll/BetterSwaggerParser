@@ -47,6 +47,11 @@ Organizer, the site map and the Scanner.
   profile and with no credentials, compare each response with a baseline user's,
   and flag *same as baseline* and *no auth needed* cells. Export the matrix as CSV
   for the report.
+- **Coverage** (API9, improper inventory): compare the document with Proxy
+  history for the target and list undocumented (*shadow*) endpoints, calls to
+  other API versions, documented operations never exercised, and deprecated ones
+  that still answer. *Probe other versions* re-sends endpoints under `v1` / `v3`
+  when the document is `v2`.
 - **Intruder-ready**: *Send to Intruder* marks every path, query, header and
   cookie parameter value and every body field (JSON values, XML leaf text, form
   values) as a payload position; auth values and custom headers are left alone.
@@ -286,6 +291,29 @@ override every profile). Tick **findings only** to hide the rest, select a cell 
 see its exchange, and **Export matrix CSV...** for the report. The verdicts are
 heuristics: confirm each finding in Repeater.
 
+### Coverage: what the document leaves out
+
+Browse the application through Burp first, then open **Coverage** and click
+**Analyze Proxy history**. Requests in Proxy history for the base URL's host and
+port are matched against the document (static files are ignored):
+
+| Kind | Meaning |
+| --- | --- |
+| *not in spec* | Called by the client but undocumented. ID-like segments (numbers, UUIDs, hex, long tokens) are grouped, so `/users/42/sessions/9f86…` becomes `/users/{id}/sessions/{id2}`. |
+| *other API version* | The same path under another version (`/v1/...` while the document is `/v2/...`): old versions often miss newer authorization checks. |
+| not exercised | Documented operations the client never called: test these by hand. |
+| exercised | Matched; the note says *deprecated, still answers 2xx* when the document deprecates it. |
+
+Right-click undocumented rows and choose **Add to endpoint list**: they become
+normal endpoints (grouped IDs are path parameters, prefilled with an observed
+value) for Send & collect, the auth matrix, Intruder and scanning. Added endpoints
+are not saved with the project. **Probe other versions** sends the selected rows
+(or every endpoint) with the version in the base URL or path changed to its
+neighbours (`v2` → `v1`, `v3`) and collects the responses under **Results**; a 2xx
+on an undocumented version is worth a closer look. **Export CSV...** writes the
+table for the report (OWASP API9:2023 Improper Inventory Management). History is
+read in the background and no history item is kept.
+
 ### Saved with the project
 
 Everything you set up in the tab is saved in the Burp project file as you go: the
@@ -318,9 +346,9 @@ entity-expansion refusal, SOAP envelope generation, body-field values, cyclic an
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
 handling, parameter-value scoping, Proxy-history matching, the OpenAPI export,
-the auth-matrix verdicts, CSV escaping, Intruder payload positions and saved-state
-encoding. The bulk sender and the results / matrix
-models are also exercised headless against a fake target.
+the auth-matrix verdicts, CSV escaping, spec-vs-traffic coverage and version probes, Intruder payload positions and saved-state
+encoding. The bulk sender, the results / matrix
+models and the Proxy-history scan are also exercised headless against fakes.
 
 ## License
 
