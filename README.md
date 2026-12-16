@@ -32,8 +32,10 @@ Organizer, the site map and the Scanner.
   `servers` / `host`+`basePath`, or a collection's hosts), and a custom-headers
   field applied to every request.
 - **Auth profiles**: Bearer / JWT, Basic, API key (header, query or cookie), and
-  OAuth 2.0 client-credentials or password grant with one-click token fetch.
-  Switch profiles to replay the same requests as different users.
+  OAuth 2.0 (client credentials, password, or authorization code + PKCE with a
+  paste-the-redirect sign-in). Refresh tokens are used, stale tokens are renewed
+  before a run, and a 401 mid-run refreshes the token once and retries. Switch
+  profiles to replay the same requests as different users.
 - **Parameter values** for real IDs: `petId=1337` for every parameter with that
   name, or `/users/{id} id=42` for one path only. Values also fill matching
   request-body fields: JSON keys and XML elements or attributes, so
@@ -113,8 +115,10 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
   under the base URL you picked, and keeps a response only if it parses as XML
   (same hardened parser) or JSON.
 - **OAuth 2.0 token responses** come from the server under test, so they are
-  parsed with the same hardened loader; the token is length-capped, must be a
-  single line, and is never logged.
+  parsed with the same hardened loader; access and refresh tokens are
+  length-capped, must be a single line, and are never logged. Sign-in uses a
+  random PKCE verifier and `state` per attempt, and a pasted redirect whose
+  `state` does not match is refused.
 - **Saved state stays in the project file**: auth profiles (tokens and passwords
   included) are stored in the Burp project, never in Burp's global preferences,
   so they live and die with the engagement's project. A saved document is parsed
@@ -236,6 +240,21 @@ different host than the spec.
   (also available next to the Auth box when the token expires). Switching
   profiles is the quickest way to replay requests as another user when testing
   authorization (IDOR / BOLA).
+- **OAuth 2.0 authorization code + PKCE** (SPAs, mobile apps, anything behind an
+  interactive login): set the authorization URL, token URL, client ID and the
+  client's registered redirect URI, then click *Get token*. Open the URL shown in
+  Burp's browser, sign in as that profile's user, and paste the address the
+  browser lands on (the page may not load; only the URL matters). The `state` is
+  checked and the code is exchanged with its PKCE verifier (S256) through Burp.
+- **Token lifecycle**: a refresh token returned by the server is kept and used
+  first; client-credentials and password profiles fall back to their own grant
+  when it is rejected. Send & collect, the auth matrix and the tests renew any
+  token that is missing or within 30 s of expiry before they start, and a 401
+  during a run refreshes that profile's token once for all threads and retries
+  the request (the Note column says *401, token refreshed, retried*). A token
+  that is refused again is left as a 401, and a profile is refreshed at most
+  once every 30 s, so a real 401 never turns into a refresh storm. An
+  authorization-code profile without a refresh token needs *Get token* again.
 
 ### 3. Give IDs real values
 
@@ -398,7 +417,8 @@ external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
 handling, parameter-value scoping, Proxy-history matching, the OpenAPI export,
 the auth-matrix verdicts, CSV escaping, spec-vs-traffic coverage and version probes, schema snapshots,
-negative tests, mass-assignment probes, response-schema checks, Intruder payload positions and saved-state
+negative tests, mass-assignment probes, response-schema checks, PKCE and
+redirect parsing, refresh-token handling and the shared 401 refresh, Intruder payload positions and saved-state
 encoding. The bulk sender, the results / matrix
 models and the Proxy-history scan are also exercised headless against fakes.
 

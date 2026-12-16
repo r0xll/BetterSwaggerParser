@@ -45,6 +45,9 @@ public final class StateCodec {
             o.put("clientAuthInHeader", p.clientAuthInHeader());
             o.put("accessToken", p.accessToken());
             o.put("expiresAtMillis", p.expiresAtMillis());
+            o.put("refreshToken", p.refreshToken());
+            o.put("authorizeUrl", p.authorizeUrl());
+            o.put("redirectUri", p.redirectUri());
         }
         return write(array);
     }
@@ -67,7 +70,8 @@ public final class StateCodec {
                     enumValue(AuthProfile.KeyLocation.class, text(o, "keyLocation")), text(o, "keyValue"),
                     text(o, "tokenUrl"), text(o, "clientId"), text(o, "clientSecret"), text(o, "scope"),
                     o.path("clientAuthInHeader").asBoolean(false), text(o, "accessToken"),
-                    o.path("expiresAtMillis").asLong(0)));
+                    o.path("expiresAtMillis").asLong(0), text(o, "refreshToken"), text(o, "authorizeUrl"),
+                    text(o, "redirectUri")));
         }
         return out;
     }
