@@ -98,10 +98,17 @@ final class SwaggerTab {
     private final JComboBox<String> authBox = new JComboBox<>(new String[]{"None"});
     private final JButton fetchExamplesButton = new JButton("Fetch examples");
 
+    // Bulk sends and the auth matrix.
+    private final ResultsPanel results;
+    private final BulkSender sender;
+    private final JTabbedPane lowerTabs = new JTabbedPane();
+
     SwaggerTab(MontoyaApi api, BackgroundWorker worker, RequestDispatcher dispatcher) {
         this.api = api;
         this.worker = worker;
         this.dispatcher = dispatcher;
+        this.results = new ResultsPanel(api, worker, dispatcher);
+        this.sender = new BulkSender(api, worker);
         buildUi();
     }
 
@@ -232,10 +239,10 @@ final class SwaggerTab {
     }
 
     private JComponent previewPanel() {
-        JTabbedPane tabs = new JTabbedPane();
-        tabs.addTab("Request preview", new JScrollPane(previewArea));
-        tabs.addTab("Warnings", new JScrollPane(warningsArea));
-        return tabs;
+        lowerTabs.addTab("Request preview", new JScrollPane(previewArea));
+        lowerTabs.addTab("Warnings", new JScrollPane(warningsArea));
+        lowerTabs.addTab("Results", results.component());
+        return lowerTabs;
     }
 
     private JComponent actionPanel() {
@@ -245,6 +252,14 @@ final class SwaggerTab {
         panel.add(button("Send to Organizer", this::sendSelectedToOrganizer));
         panel.add(button("Add to Site map", this::sendSelectedToSiteMap));
         panel.add(button("Active scan (Pro)", this::sendSelectedToScanner));
+        JButton collect = button("Send & collect", this::sendAndCollect);
+        collect.setToolTipText("Send the selected endpoints with the active auth profile and list the responses "
+                + "under Results (threads and delay are set there).");
+        panel.add(collect);
+        JButton matrixButton = button("Auth matrix...", this::runAuthMatrix);
+        matrixButton.setToolTipText("Send the selected endpoints once per auth profile and with no credentials, "
+                + "and compare the responses (BOLA / BFLA).");
+        panel.add(matrixButton);
         panel.add(button("Export as OpenAPI", this::exportAsOpenApi));
         panel.add(status);
         return panel;
@@ -786,6 +801,117 @@ final class SwaggerTab {
                 showError("Active scanning requires Burp Suite Professional: " + ex.getMessage());
             }
         });
+    }
+
+    /** Above this many requests a bulk run asks for confirmation first. */
+    private static final int CONFIRM_ABOVE = 500;
+
+    /** Send the selection with the active profile and collect the responses (EDT; sends on a pool). */
+    private void sendAndCollect() {
+        if (results.running()) {
+            showError("A run is already in progress: stop it under Results first.");
+            return;
+        }
+        List<Endpoint> selected = selectedEndpoints();
+        String baseUrl = currentBaseUrl();
+        if (!validateSelection(selected, baseUrl)) {
+            return;
+        }
+        Map<String, String> headers = parseHeaders();
+        AuthValues auth = activeAuth();
+        String profile = activeProfile() == null ? "None" : activeProfile().name();
+        List<BulkSender.Job> jobs = new ArrayList<>();
+        for (Endpoint ep : withParamValues(selected)) {
+            try {
+                jobs.add(new BulkSender.Job(ep, profile, -1, -1, dispatcher.toHttpRequest(ep, baseUrl, headers, auth)));
+            } catch (RuntimeException ex) {
+                api.logging().logToError("Failed to build request for " + ep.method() + " " + ep.path(), ex);
+            }
+        }
+        if (jobs.isEmpty() || !confirmRun(jobs.size())) {
+            return;
+        }
+        lowerTabs.setSelectedComponent(results.component());
+        BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
+                results::acceptResponse, results::finished);
+        results.beginResponses(run);
+    }
+
+    /**
+     * Auth matrix: every selected endpoint is sent once per chosen auth profile and,
+     * optionally, with no credentials at all; responses are compared with the
+     * baseline profile's (EDT; sends on a pool).
+     */
+    private void runAuthMatrix() {
+        if (results.running()) {
+            showError("A run is already in progress: stop it under Results first.");
+            return;
+        }
+        List<Endpoint> selected = selectedEndpoints();
+        String baseUrl = currentBaseUrl();
+        if (!validateSelection(selected, baseUrl)) {
+            return;
+        }
+        if (authProfiles.isEmpty()) {
+            showError("Add at least one auth profile first (Profiles...), e.g. an admin and a normal user.");
+            return;
+        }
+        MatrixDialog.Choice choice = MatrixDialog.ask(api.userInterface().swingUtils().suiteFrame(), authProfiles);
+        if (choice == null) {
+            return;
+        }
+        List<String> stale = choice.profiles().stream()
+                .filter(p -> p.needsToken(System.currentTimeMillis())).map(AuthProfile::name).toList();
+        if (!stale.isEmpty()) {
+            showError("Get an OAuth 2.0 token first for: " + String.join(", ", stale) + ".");
+            return;
+        }
+        List<String> columns = new ArrayList<>();
+        List<AuthValues> columnAuth = new ArrayList<>();
+        for (AuthProfile p : choice.profiles()) {
+            columns.add(p.name());
+            columnAuth.add(p.values());
+        }
+        int anonymous = -1;
+        if (choice.includeNoAuth()) {
+            anonymous = columns.size();
+            columns.add("No auth");
+            columnAuth.add(AuthValues.ANONYMOUS);
+        }
+        int baseline = choice.profiles().indexOf(choice.baseline());
+        Map<String, String> headers = parseHeaders();
+        if (choice.stripCredentialHeaders()) {
+            headers = io.github.r0xll.betterswagger.core.AuthMatrix.withoutCredentialHeaders(headers, columnAuth);
+        }
+        List<Endpoint> endpoints = withParamValues(selected);
+        List<BulkSender.Job> jobs = new ArrayList<>();
+        for (int row = 0; row < endpoints.size(); row++) {
+            Endpoint ep = endpoints.get(row);
+            for (int col = 0; col < columns.size(); col++) {
+                try {
+                    jobs.add(new BulkSender.Job(ep, columns.get(col), row, col,
+                            dispatcher.toHttpRequest(ep, baseUrl, headers, columnAuth.get(col))));
+                } catch (RuntimeException ex) {
+                    api.logging().logToError("Failed to build request for " + ep.method() + " " + ep.path(), ex);
+                }
+            }
+        }
+        if (jobs.isEmpty() || !confirmRun(jobs.size())) {
+            return;
+        }
+        lowerTabs.setSelectedComponent(results.component());
+        BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
+                results::acceptMatrix, results::finished);
+        results.beginMatrix(run, endpoints, columns, baseline, anonymous);
+    }
+
+    private boolean confirmRun(int requests) {
+        if (requests <= CONFIRM_ABOVE) {
+            return true;
+        }
+        return JOptionPane.showConfirmDialog(api.userInterface().swingUtils().suiteFrame(),
+                "This sends " + requests + " requests to the target. Continue?", "BetterSwaggerParser",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.OK_OPTION;
     }
 
     /** Repeater/Intruder/Organizer "send to" are non-network; build on EDT, dispatch directly. */

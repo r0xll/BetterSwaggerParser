@@ -2,6 +2,8 @@ package io.github.r0xll.betterswagger.burp;
 
 import burp.api.montoya.MontoyaApi;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -20,6 +22,8 @@ final class BackgroundWorker {
 
     private final MontoyaApi api;
     private final ExecutorService executor;
+    /** Pools created for bulk runs; all are terminated on unload too. */
+    private final List<ExecutorService> pools = new CopyOnWriteArrayList<>();
 
     BackgroundWorker(MontoyaApi api) {
         this.api = api;
@@ -51,8 +55,33 @@ final class BackgroundWorker {
         });
     }
 
+    /**
+     * A dedicated pool of {@code threads} daemon threads for one bulk run (its
+     * concurrency setting). The caller shuts it down when the run ends; any pool
+     * still alive is terminated on unload (BApp rule 4).
+     */
+    ExecutorService newPool(String name, int threads) {
+        pools.removeIf(ExecutorService::isTerminated);
+        AtomicInteger n = new AtomicInteger(1);
+        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, threads), r -> {
+            Thread t = new Thread(r, "BetterSwaggerParser-" + name + "-" + n.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
+        pools.add(pool);
+        return pool;
+    }
+
+    /** Log a background failure to the extension error stream (BApp rule 3). */
+    void logError(String message, Throwable t) {
+        api.logging().logToError(message, t);
+    }
+
     /** Terminate all background threads (BApp rule 4). */
     void shutdown() {
+        for (ExecutorService pool : pools) {
+            pool.shutdownNow();
+        }
         executor.shutdownNow();
         try {
             executor.awaitTermination(5, TimeUnit.SECONDS);

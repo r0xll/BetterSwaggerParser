@@ -3,6 +3,7 @@ package io.github.r0xll.betterswagger.core;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -106,5 +107,16 @@ class RequestBuilderTest {
         Endpoint evil = new Endpoint("GET / HTTP/1.1\r\nX: y\r\n", "/p", "",
                 java.util.List.of(), java.util.List.of(), null, null);
         assertThrows(SpecException.class, () -> builder.build(evil, "https://h.example.com", Map.of()));
+    }
+
+    @Test
+    void anonymousDropsDocumentAuth() {
+        Endpoint ep = new Endpoint("GET", "/me", "me", List.of(), List.of(
+                new SecurityRequirement("bearer", SecurityRequirement.Kind.HEADER, "Authorization", "Bearer <token>")),
+                null, null);
+        String withPlaceholders = new RequestBuilder().build(ep, "https://h", Map.of(), AuthValues.NONE).raw;
+        assertTrue(withPlaceholders.contains("Authorization: Bearer <token>"));
+        String anonymous = new RequestBuilder().build(ep, "https://h", Map.of(), AuthValues.ANONYMOUS).raw;
+        assertFalse(anonymous.contains("Authorization"), anonymous);
     }
 }
