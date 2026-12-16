@@ -119,4 +119,55 @@ class RequestBuilderTest {
         String anonymous = new RequestBuilder().build(ep, "https://h", Map.of(), AuthValues.ANONYMOUS).raw;
         assertFalse(anonymous.contains("Authorization"), anonymous);
     }
+
+    private static List<String> marked(RequestBuilder.BuiltRequest built) {
+        byte[] raw = built.raw.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return built.positions.stream()
+                .map(r -> new String(raw, r[0], r[1] - r[0], java.nio.charset.StandardCharsets.UTF_8)).toList();
+    }
+
+    @Test
+    void intruderPositionsCoverParameterAndBodyValues() {
+        Endpoint ep = new Endpoint("POST", "/users/{id}/notes", "add", List.of(
+                new Param("id", Param.Location.PATH, true, "42"),
+                new Param("q", Param.Location.QUERY, false, "caf\u00e9 au lait"),
+                new Param("X-Trace", Param.Location.HEADER, false, "t-1"),
+                new Param("session", Param.Location.COOKIE, false, "abc")),
+                List.of(new SecurityRequirement("k", SecurityRequirement.Kind.HEADER, "X-Api-Key", "<key>")),
+                "{\"title\":\"h\u00e9llo\",\"count\":3,\"tags\":[\"a\",true],\"owner\":{\"id\":7}}",
+                "application/json");
+        RequestBuilder.BuiltRequest plain = new RequestBuilder().build(ep, "https://h/v1", Map.of("X-Custom", "c"));
+        RequestBuilder.BuiltRequest built = new RequestBuilder().build(ep, "https://h/v1", Map.of("X-Custom", "c"),
+                AuthValues.NONE, true);
+        assertEquals(plain.raw, built.raw, "marking does not change the request");
+        assertTrue(plain.positions.isEmpty());
+        assertEquals(List.of("42", "caf%C3%A9%20au%20lait", "t-1", "abc", "h\u00e9llo", "3", "a", "true", "7"),
+                marked(built), "auth placeholders and custom headers are not positions");
+    }
+
+    @Test
+    void xmlAndFormBodyPositions() {
+        Endpoint soap = new Endpoint("POST", "/svc", "op", List.of(), List.of(),
+                "<e:Envelope xmlns:e=\"urn:e\"><e:Body><ns1:Get><ns1:id>string</ns1:id><ns1:n> 0 </ns1:n>"
+                        + "<ns1:empty></ns1:empty></ns1:Get></e:Body></e:Envelope>", "text/xml");
+        assertEquals(List.of("string", " 0 "),
+                marked(new RequestBuilder().build(soap, "https://h", Map.of(), AuthValues.NONE, true)));
+        Endpoint form = new Endpoint("POST", "/login", "login", List.of(), List.of(), "user=admin&pass=x&flag",
+                "application/x-www-form-urlencoded");
+        assertEquals(List.of("admin", "x"),
+                marked(new RequestBuilder().build(form, "https://h", Map.of(), AuthValues.NONE, true)));
+    }
+
+    @Test
+    void markerCharactersInUntrustedValuesAreHarmless() {
+        Endpoint ep = new Endpoint("GET", "/a/{p}", "x", List.of(
+                new Param("p", Param.Location.PATH, true, "x\uE001y\uE000"),
+                new Param("h", Param.Location.HEADER, false, "\uE000\uE000v")), List.of(), "{\"k\":\"\uE001\"}",
+                "application/json");
+        RequestBuilder.BuiltRequest built = new RequestBuilder().build(ep, "https://h", Map.of(), AuthValues.NONE, true);
+        assertFalse(built.raw.contains("\uE000") || built.raw.contains("\uE001"), built.raw);
+        for (int[] r : built.positions) {
+            assertTrue(r[0] < r[1] && r[1] <= built.raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        }
+    }
 }

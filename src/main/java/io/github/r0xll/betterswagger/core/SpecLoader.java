@@ -35,7 +35,7 @@ public final class SpecLoader {
     /** Hard ceiling on the raw document size we will even attempt to parse. */
     public static final int MAX_INPUT_BYTES = 25 * 1024 * 1024;
 
-    private static final int MAX_NESTING_DEPTH = 200;
+    static final int MAX_NESTING_DEPTH = 200;
     private static final int MAX_STRING_LENGTH = 20_000_000;
     private static final int MAX_YAML_ALIASES = 50;
     private static final int MAX_YAML_CODEPOINTS = MAX_INPUT_BYTES;

@@ -17,20 +17,34 @@ import java.util.Map;
  */
 public final class RequestBuilder {
 
-    /** Result: the raw request text plus the derived (host, port, https) target. */
+    /**
+     * Result: the raw request text plus the derived (host, port, https) target and,
+     * when values were marked, the byte ranges of parameter and body-field values
+     * in the UTF-8 encoded request (Intruder payload positions).
+     */
     public static final class BuiltRequest {
         public final String raw;
         public final String host;
         public final int port;
         public final boolean secure;
+        public final List<int[]> positions;
 
-        BuiltRequest(String raw, String host, int port, boolean secure) {
+        BuiltRequest(String raw, String host, int port, boolean secure, List<int[]> positions) {
             this.raw = raw;
             this.host = host;
             this.port = port;
             this.secure = secure;
+            this.positions = List.copyOf(positions);
         }
     }
+
+    /** Most payload positions marked in one request. */
+    public static final int MAX_POSITIONS = 200;
+
+    // Private-use characters that bracket a value while the request is assembled;
+    // they are removed again, and their places become the payload positions.
+    private static final char OPEN = '\uE000';
+    private static final char CLOSE = '\uE001';
 
     /**
      * @param endpoint    the operation to build a request for
@@ -47,6 +61,17 @@ public final class RequestBuilder {
      */
     public BuiltRequest build(Endpoint endpoint, String baseUrl, Map<String, String> extraHeaders,
                               AuthValues auth) {
+        return build(endpoint, baseUrl, extraHeaders, auth, false);
+    }
+
+    /**
+     * @param markValues also return the byte ranges of path, query, header and
+     *                   cookie parameter values and of body-field values (JSON
+     *                   scalars, XML leaf text, form values), for Intruder; auth
+     *                   values and custom headers are never marked
+     */
+    public BuiltRequest build(Endpoint endpoint, String baseUrl, Map<String, String> extraHeaders,
+                              AuthValues auth, boolean markValues) {
         URI base = URI.create(baseUrl.trim());
         String scheme = base.getScheme() == null ? "https" : base.getScheme().toLowerCase(java.util.Locale.ROOT);
         boolean secure = "https".equals(scheme);
@@ -70,10 +95,10 @@ public final class RequestBuilder {
                 continue; // documented-only parameter the user has not given a value
             }
             switch (p.in()) {
-                case PATH -> path = path.replace("{" + p.name() + "}", encode(p.exampleValue()));
-                case QUERY -> query.add(encode(p.name()) + "=" + encode(p.exampleValue()));
-                case HEADER -> putHeaderIfAbsent(headers, p.name(), p.exampleValue());
-                case COOKIE -> cookies.add(encode(p.name()) + "=" + encode(p.exampleValue()));
+                case PATH -> path = path.replace("{" + p.name() + "}", mark(encode(p.exampleValue()), markValues));
+                case QUERY -> query.add(encode(p.name()) + "=" + mark(encode(p.exampleValue()), markValues));
+                case HEADER -> putHeaderIfAbsent(headers, p.name(), mark(p.exampleValue(), markValues));
+                case COOKIE -> cookies.add(encode(p.name()) + "=" + mark(encode(p.exampleValue()), markValues));
                 case FORM -> { /* folded into the body upstream */ }
             }
         }
@@ -137,11 +162,127 @@ public final class RequestBuilder {
         }
         sb.append("\r\n");
         if (endpoint.hasBody()) {
-            sb.append(body);
+            sb.append(markValues ? markBody(body, endpoint.requestContentType()) : body);
         }
 
-        return new BuiltRequest(sb.toString(), host, port, secure);
+        if (!markValues) {
+            return new BuiltRequest(sb.toString(), host, port, secure, List.of());
+        }
+        return unmark(sb.toString(), host, port, secure);
     }
+
+    private static String mark(String value, boolean markValues) {
+        return markValues ? OPEN + strip(value) + CLOSE : value;
+    }
+
+    private static String strip(String s) {
+        return s.replace(String.valueOf(OPEN), "").replace(String.valueOf(CLOSE), "");
+    }
+
+    /** Remove the markers, turning each bracketed value into a byte range of the UTF-8 request. */
+    private static BuiltRequest unmark(String marked, String host, int port, boolean secure) {
+        StringBuilder out = new StringBuilder(marked.length());
+        List<int[]> positions = new ArrayList<>();
+        int bytes = 0;
+        int open = -1;
+        boolean valid = true;
+        for (int i = 0; i < marked.length(); i++) {
+            char c = marked.charAt(i);
+            if (c == OPEN) {
+                valid &= open < 0;
+                open = bytes;
+            } else if (c == CLOSE) {
+                valid &= open >= 0;
+                if (open >= 0 && bytes > open && positions.size() < MAX_POSITIONS) {
+                    positions.add(new int[]{open, bytes});
+                }
+                open = -1;
+            } else {
+                out.append(c);
+                bytes += utf8Length(marked, i);
+                if (Character.isHighSurrogate(c) && i + 1 < marked.length()
+                        && Character.isLowSurrogate(marked.charAt(i + 1))) {
+                    out.append(marked.charAt(++i));
+                }
+            }
+        }
+        return new BuiltRequest(out.toString(), host, port, secure, valid && open < 0 ? positions : List.of());
+    }
+
+    private static int utf8Length(String s, int i) {
+        char c = s.charAt(i);
+        if (c < 0x80) {
+            return 1;
+        }
+        if (c < 0x800) {
+            return 2;
+        }
+        if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+            return 4;
+        }
+        return 3;
+    }
+
+    private static final java.util.regex.Pattern XML_LEAF =
+            java.util.regex.Pattern.compile(">([^<>]*[^<>\\s][^<>]*)</");
+
+    /** Bracket the body's field values: JSON scalars, XML leaf text, form values. */
+    static String markBody(String body, String contentType) {
+        String clean = strip(body);
+        String ct = contentType == null ? "" : contentType.toLowerCase(java.util.Locale.ROOT);
+        List<int[]> ranges = new ArrayList<>();
+        if (ct.contains("json")) {
+            jsonRanges(clean, ranges);
+        } else if (ct.contains("xml")) {
+            java.util.regex.Matcher m = XML_LEAF.matcher(clean);
+            while (m.find() && ranges.size() < MAX_POSITIONS) {
+                ranges.add(new int[]{m.start(1), m.end(1)});
+            }
+        } else if (ct.contains("x-www-form-urlencoded")) {
+            int start = 0;
+            for (String pair : clean.split("&", -1)) {
+                int eq = pair.indexOf('=');
+                if (eq >= 0 && eq + 1 < pair.length() && ranges.size() < MAX_POSITIONS) {
+                    ranges.add(new int[]{start + eq + 1, start + pair.length()});
+                }
+                start += pair.length() + 1;
+            }
+        }
+        StringBuilder out = new StringBuilder(clean);
+        for (int i = ranges.size() - 1; i >= 0; i--) {
+            out.insert(ranges.get(i)[1], CLOSE).insert(ranges.get(i)[0], OPEN);
+        }
+        return out.toString();
+    }
+
+    /** Character ranges of the scalar values in a JSON document (string values without quotes). */
+    private static void jsonRanges(String json, List<int[]> ranges) {
+        try (com.fasterxml.jackson.core.JsonParser parser = JSON.createParser(json)) {
+            com.fasterxml.jackson.core.JsonToken token;
+            while ((token = parser.nextToken()) != null && ranges.size() < MAX_POSITIONS) {
+                if (!token.isScalarValue()) {
+                    continue;
+                }
+                parser.finishToken(); // string contents are read lazily; the end offset needs them
+                int start = (int) parser.currentTokenLocation().getCharOffset();
+                int end = (int) parser.currentLocation().getCharOffset();
+                if (token == com.fasterxml.jackson.core.JsonToken.VALUE_STRING) {
+                    start++;
+                    end--;
+                }
+                if (start >= 0 && end >= start && end <= json.length()) {
+                    ranges.add(new int[]{start, end});
+                }
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            ranges.clear(); // not JSON after all: no body positions
+        }
+    }
+
+    private static final com.fasterxml.jackson.core.JsonFactory JSON = com.fasterxml.jackson.core.JsonFactory.builder()
+            .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder()
+                    .maxNestingDepth(SpecLoader.MAX_NESTING_DEPTH).build())
+            .build();
 
     private static String hostHeader(String host, int port, boolean secure) {
         boolean defaultPort = (secure && port == 443) || (!secure && port == 80);
@@ -183,6 +324,21 @@ public final class RequestBuilder {
      * percent-encoding and the path's meaning are preserved.
      */
     static String escapePathChars(String path) {
+        if (path.indexOf(OPEN) >= 0 || path.indexOf(CLOSE) >= 0) {
+            // Escape the pieces between markers, keeping the markers themselves.
+            StringBuilder out = new StringBuilder(path.length());
+            StringBuilder piece = new StringBuilder();
+            for (int i = 0; i < path.length(); i++) {
+                char c = path.charAt(i);
+                if (c == OPEN || c == CLOSE) {
+                    out.append(escapePathChars(piece.toString())).append(c);
+                    piece.setLength(0);
+                } else {
+                    piece.append(c);
+                }
+            }
+            return out.append(escapePathChars(piece.toString())).toString();
+        }
         StringBuilder out = new StringBuilder(path.length());
         for (byte b : path.getBytes(StandardCharsets.UTF_8)) {
             int c = b & 0xFF;

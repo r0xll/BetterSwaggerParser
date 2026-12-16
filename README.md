@@ -47,6 +47,12 @@ Organizer, the site map and the Scanner.
   profile and with no credentials, compare each response with a baseline user's,
   and flag *same as baseline* and *no auth needed* cells. Export the matrix as CSV
   for the report.
+- **Intruder-ready**: *Send to Intruder* marks every path, query, header and
+  cookie parameter value and every body field (JSON values, XML leaf text, form
+  values) as a payload position; auth values and custom headers are left alone.
+- **Saved with the project**: the loaded document, base URL, custom headers,
+  parameter values, Postman environment and auth profiles are stored in the Burp
+  project file and restored when you reopen it.
 - **Request preview** and one-click **Send to Repeater / Intruder / Organizer**,
   **Add to Site map** (issued through Burp networking), and **Active scan**
   (Burp Suite Professional).
@@ -95,6 +101,10 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
 - **OAuth 2.0 token responses** come from the server under test, so they are
   parsed with the same hardened loader; the token is length-capped, must be a
   single line, and is never logged.
+- **Saved state stays in the project file**: auth profiles (tokens and passwords
+  included) are stored in the Burp project, never in Burp's global preferences,
+  so they live and die with the engagement's project. A saved document is parsed
+  again on load with the same hardened parsers.
 - Credentials synthesized from a spec are **placeholders only**; real ones come
   from an auth profile, custom headers or parameter values (trusted GUI input).
 
@@ -241,7 +251,9 @@ The **Request preview** updates as you edit values, headers or the auth profile.
 Select one or more endpoints (use the filter box to narrow the list) and:
 
 - **Send to Repeater / Intruder / Organizer**: one tab or item per endpoint (SOAP
-  operations are named after the operation).
+  and WCF operations are named after the operation). Intruder tabs arrive with
+  every parameter and body-field value already marked as a payload position, so
+  you can pick a payload list and start.
 - **Add to Site map**: issues the requests through Burp and adds the responses.
 - **Active scan (Pro)**: queues the requests in a Burp active audit.
 
@@ -274,6 +286,15 @@ override every profile). Tick **findings only** to hide the rest, select a cell 
 see its exchange, and **Export matrix CSV...** for the report. The verdicts are
 heuristics: confirm each finding in Repeater.
 
+### Saved with the project
+
+Everything you set up in the tab is saved in the Burp project file as you go: the
+loaded document (and its source URL), the Postman environment, base URL, custom
+headers, parameter values and auth profiles. Reopen the project and the tab comes
+back as you left it. Results, the auth matrix and fetched WCF example bodies are
+not saved (send again, or click *Fetch examples* again). On Burp Community,
+projects are temporary, so state lasts until Burp closes.
+
 ### 6. Export for an API-only scan
 
 **Export as OpenAPI** writes the selected endpoints (or all of them) as an
@@ -297,7 +318,8 @@ entity-expansion refusal, SOAP envelope generation, body-field values, cyclic an
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
 handling, parameter-value scoping, Proxy-history matching, the OpenAPI export,
-the auth-matrix verdicts and CSV escaping. The bulk sender and the results / matrix
+the auth-matrix verdicts, CSV escaping, Intruder payload positions and saved-state
+encoding. The bulk sender and the results / matrix
 models are also exercised headless against a fake target.
 
 ## License
