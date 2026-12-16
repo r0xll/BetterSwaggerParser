@@ -79,7 +79,9 @@ public final class RequestBuilder {
         }
 
         AuthValues profile = auth == null ? AuthValues.NONE : auth;
-        if (profile.isEmpty()) {
+        if (profile.anonymous()) {
+            // No credentials at all: the document's auth placeholders are left out.
+        } else if (profile.isEmpty()) {
             // The document's own auth (placeholders, or real values from a Postman collection).
             for (SecurityRequirement sr : endpoint.security()) {
                 switch (sr.kind()) {

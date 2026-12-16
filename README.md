@@ -40,6 +40,13 @@ Organizer, the site map and the Scanner.
   `accountId=1337` fills `<ns1:accountId>` in a SOAP envelope. **Fill from Proxy** harvests
   real IDs from Proxy history; **Add path parameters** lists what needs a value;
   values can be **imported and exported**.
+- **Send & collect**: send the selection through Burp with your thread count and
+  delay, and triage every response (status, length, time) in the **Results**
+  table, with Burp's request / response viewers and right-click actions.
+- **Auth matrix** (BOLA / BFLA): send every selected endpoint once per auth
+  profile and with no credentials, compare each response with a baseline user's,
+  and flag *same as baseline* and *no auth needed* cells. Export the matrix as CSV
+  for the report.
 - **Request preview** and one-click **Send to Repeater / Intruder / Organizer**,
   **Add to Site map** (issued through Burp networking), and **Active scan**
   (Burp Suite Professional).
@@ -146,8 +153,8 @@ moves with each push; use a `v*` tagged release for a stable, pinned version.
 
 Works on both **Community** and **Professional**. Parsing, the suite tab,
 context-menu import, request preview, OpenAPI export, and sending to
-Repeater / Intruder / Organizer / Site map, auth profiles, Postman import and
-*Fill from Proxy* all work on Community (Intruder runs are throttled there, as
+Repeater / Intruder / Organizer / Site map, auth profiles, Postman import,
+*Fill from Proxy*, *Send & collect* and the auth matrix all work on Community (Intruder runs are throttled there, as
 usual). The two Scanner-backed features — the **Active
 scan** button and the passive *exposed spec* issue — require **Professional**;
 on Community they are simply unavailable and the extension loads and runs
@@ -238,7 +245,36 @@ Select one or more endpoints (use the filter box to narrow the list) and:
 - **Add to Site map**: issues the requests through Burp and adds the responses.
 - **Active scan (Pro)**: queues the requests in a Burp active audit.
 
-### 5. Export for an API-only scan
+### 5. Triage responses and test authorization
+
+**Send & collect** sends the selected endpoints with the active auth profile and
+lists the responses under **Results → Responses**. Set **Threads** and **Delay
+(ms)** in the Results toolbar first (the delay spaces request starts across all
+threads; runs over 500 requests ask before starting). **Stop** ends a run.
+Right-click rows to send them to Repeater, Intruder, Organizer or the Site map.
+
+**Auth matrix...** compares users. Create a profile per role first (e.g. `admin`,
+`alice`, `bob`), pick the profiles, the **baseline** (the user who should have
+access, usually the most privileged) and whether to add a **No auth** column.
+Every selected endpoint is sent once per column; **Results → Auth matrix** shows
+one row per endpoint:
+
+| Cell | Meaning |
+|---|---|
+| `same as baseline` (red) | a 2xx about the size of the baseline's response: likely broken authorization (OWASP API1 / API5) |
+| `no auth needed` (red) | a 2xx with no credentials at all |
+| `2xx, differs` (amber) | success with a different size: check whether it is the user's own data or someone else's |
+| `enforced` (green) | 401 / 403 |
+| `inconclusive` | any other status, e.g. a 404 because the ID does not exist for anyone |
+
+Give IDs real values first (step 3), ideally objects owned by the baseline user,
+so a 2xx for another user really is access to someone else's object. Authorization
+or Cookie lines in Custom headers are ignored during a matrix run (they would
+override every profile). Tick **findings only** to hide the rest, select a cell to
+see its exchange, and **Export matrix CSV...** for the report. The verdicts are
+heuristics: confirm each finding in Repeater.
+
+### 6. Export for an API-only scan
 
 **Export as OpenAPI** writes the selected endpoints (or all of them) as an
 OpenAPI 3.0 JSON file with `servers` set to your base URL and your parameter
@@ -260,7 +296,9 @@ JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman, WSDL and WCF help-feed f
 entity-expansion refusal, SOAP envelope generation, body-field values, cyclic and
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
-handling, parameter-value scoping, Proxy-history matching, and the OpenAPI export.
+handling, parameter-value scoping, Proxy-history matching, the OpenAPI export,
+the auth-matrix verdicts and CSV escaping. The bulk sender and the results / matrix
+models are also exercised headless against a fake target.
 
 ## License
 
