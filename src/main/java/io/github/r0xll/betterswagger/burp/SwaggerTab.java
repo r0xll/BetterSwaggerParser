@@ -833,7 +833,7 @@ final class SwaggerTab {
         }
         lowerTabs.setSelectedComponent(results.component());
         BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
-                r -> results.accept(r, false), results::finished);
+                results::acceptResponse, results::finished);
         results.beginResponses(run);
     }
 
@@ -901,7 +901,7 @@ final class SwaggerTab {
         }
         lowerTabs.setSelectedComponent(results.component());
         BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
-                r -> results.accept(r, true), results::finished);
+                results::acceptMatrix, results::finished);
         results.beginMatrix(run, endpoints, columns, baseline, anonymous);
     }
 

@@ -236,9 +236,22 @@ final class ResultsPanel {
         progress.setText("Sending 0 / " + newRun.total() + "...");
     }
 
-    /** Called from pool threads. */
-    void accept(BulkSender.Result result, boolean matrixRun) {
+    /** Called from pool threads for a Send &amp; collect run. */
+    void acceptResponse(BulkSender.Run source, BulkSender.Result result) {
+        accept(source, result, false);
+    }
+
+    /** Called from pool threads for an auth-matrix run. */
+    void acceptMatrix(BulkSender.Run source, BulkSender.Result result) {
+        accept(source, result, true);
+    }
+
+    /** Called from pool threads; results of a run that was cleared (or replaced) are dropped. */
+    void accept(BulkSender.Run source, BulkSender.Result result, boolean matrixRun) {
         SwingUtilities.invokeLater(() -> {
+            if (source != run) {
+                return; // in flight when Clear was pressed
+            }
             responses.add(result);
             if (matrixRun) {
                 matrix.put(result);
@@ -253,10 +266,11 @@ final class ResultsPanel {
     /** Called from a pool thread once the run has ended. */
     void finished(BulkSender.Run ended) {
         SwingUtilities.invokeLater(() -> {
-            if (run == ended) {
-                run = null;
-                stop.setEnabled(false);
+            if (run != ended) {
+                return; // cleared meanwhile
             }
+            run = null;
+            stop.setEnabled(false);
             String summary = ended.done() + " / " + ended.total() + " sent"
                     + (ended.cancelled() ? " (stopped)." : ".");
             if (matrix.rowCount() > 0 && ended.total() > 0) {
@@ -266,9 +280,11 @@ final class ResultsPanel {
         });
     }
 
-    private void clear() {
+    void clear() {
         if (run != null) {
             run.cancel();
+            run = null; // drop anything still in flight
+            stop.setEnabled(false);
         }
         responses.clear();
         matrix.reset(List.of(), List.of(), -1, -1);

@@ -63,7 +63,7 @@ class BulkRunTest {
         CountDownLatch done = new CountDownLatch(1);
         BulkSender sender = new BulkSender(api, worker);
         SwingUtilities.invokeAndWait(() -> {
-            BulkSender.Run run = sender.start(jobs, 4, 0, r -> panel[0].accept(r, true), r -> {
+            BulkSender.Run run = sender.start(jobs, 4, 0, panel[0]::acceptMatrix, r -> {
                 panel[0].finished(r);
                 done.countDown();
             });
@@ -112,13 +112,13 @@ class BulkRunTest {
             jobs.add(new BulkSender.Job(ep("/p" + i), "None", -1, -1, Stubs.request("https://t/p" + i)));
         }
         CountDownLatch done = new CountDownLatch(1);
-        new BulkSender(api, worker).start(jobs, 3, 0, r -> { }, r -> done.countDown());
+        new BulkSender(api, worker).start(jobs, 3, 0, (src, r) -> { }, r -> done.countDown());
         assertTrue(done.await(10, TimeUnit.SECONDS));
         assertEquals(3, maxInFlight.get(), "never more than the thread count in flight");
 
         CountDownLatch paced = new CountDownLatch(1);
         long start = System.nanoTime();
-        new BulkSender(api, worker).start(jobs.subList(0, 5), 5, 60, r -> { }, r -> paced.countDown());
+        new BulkSender(api, worker).start(jobs.subList(0, 5), 5, 60, (src, r) -> { }, r -> paced.countDown());
         assertTrue(paced.await(10, TimeUnit.SECONDS));
         assertTrue((System.nanoTime() - start) / 1_000_000 >= 240, "4 gaps of 60 ms between 5 starts");
         worker.shutdown();
@@ -146,7 +146,7 @@ class BulkRunTest {
         }
         List<BulkSender.Result> results = new java.util.concurrent.CopyOnWriteArrayList<>();
         CountDownLatch done = new CountDownLatch(1);
-        BulkSender.Run run = new BulkSender(api, worker).start(jobs, 1, 0, results::add, r -> done.countDown());
+        BulkSender.Run run = new BulkSender(api, worker).start(jobs, 1, 0, (src, r) -> results.add(r), r -> done.countDown());
         Thread.sleep(100);
         run.cancel();
         assertTrue(done.await(10, TimeUnit.SECONDS), "finish callback runs after a stop");
@@ -156,6 +156,41 @@ class BulkRunTest {
         assertEquals(-1, failed.status());
         assertEquals("connection refused", failed.error());
         assertTrue(errors.stream().anyMatch(e -> e.contains("/boom")), "failure written to the error stream");
+        worker.shutdown();
+    }
+
+    @Test
+    void clearDropsResultsStillInFlight() throws Exception {
+        CountDownLatch sending = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        MontoyaApi api = Stubs.api(req -> {
+            sending.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                // Burp's sendRequest is not interruptible either: keep going
+            }
+            return Stubs.exchange(req, 200, 1);
+        }, Stubs.errors());
+        BackgroundWorker worker = new BackgroundWorker(api);
+        ResultsPanel[] panel = new ResultsPanel[1];
+        SwingUtilities.invokeAndWait(() -> panel[0] = new ResultsPanel(api, worker, new RequestDispatcher(api)));
+        List<BulkSender.Job> jobs = List.of(new BulkSender.Job(ep("/slow"), "None", -1, -1, Stubs.request("https://t/slow")));
+        CountDownLatch done = new CountDownLatch(1);
+        SwingUtilities.invokeAndWait(() -> {
+            BulkSender.Run run = new BulkSender(api, worker).start(jobs, 1, 0, panel[0]::acceptResponse, r -> {
+                panel[0].finished(r);
+                done.countDown();
+            });
+            panel[0].beginResponses(run);
+        });
+        assertTrue(sending.await(5, TimeUnit.SECONDS));
+        SwingUtilities.invokeAndWait(() -> panel[0].clear());
+        release.countDown();
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        SwingUtilities.invokeAndWait(() -> { }); // flush queued model updates
+        assertEquals(0, panel[0].responseCount(), "a result arriving after Clear is dropped");
+        assertFalse(panel[0].running());
         worker.shutdown();
     }
 }

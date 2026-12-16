@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -73,7 +74,8 @@ final class BulkSender {
      * Start sending; {@code onResult} runs on a pool thread for every job, and
      * {@code onFinished} once, after the last one (also after a cancel).
      */
-    Run start(List<Job> jobs, int threads, long delayMillis, Consumer<Result> onResult, Consumer<Run> onFinished) {
+    Run start(List<Job> jobs, int threads, long delayMillis, BiConsumer<Run, Result> onResult,
+            Consumer<Run> onFinished) {
         int poolSize = Math.max(1, Math.min(threads, Math.max(1, jobs.size())));
         ExecutorService pool = worker.newPool("send", poolSize);
         Run run = new Run(pool, jobs.size());
@@ -89,16 +91,13 @@ final class BulkSender {
                         if (i >= jobs.size()) {
                             break;
                         }
-                        long wait = pacer.reserve(System.currentTimeMillis());
-                        if (wait > 0) {
-                            Thread.sleep(wait);
-                        }
+                        pacer.acquire(); // one start at a time, re-checked after waking
                         if (run.cancelled()) {
                             break;
                         }
                         Result result = send(jobs.get(i), logged);
                         run.done.incrementAndGet();
-                        onResult.accept(result);
+                        onResult.accept(run, result);
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
