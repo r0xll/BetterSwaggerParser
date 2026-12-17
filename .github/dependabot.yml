@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # Gradle dependencies: Jackson, SnakeYAML, JUnit (Montoya is compileOnly and
+  # tracked too, so new Burp API releases show up as PRs).
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      jackson:
+        patterns: ["com.fasterxml.jackson*"]
+      junit:
+        patterns: ["org.junit*"]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
