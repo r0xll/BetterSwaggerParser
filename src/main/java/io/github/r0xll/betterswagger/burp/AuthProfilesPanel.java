@@ -7,7 +7,6 @@ import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
-import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
@@ -19,7 +18,6 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Frame;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
@@ -31,11 +29,21 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * Editor for auth profiles. Works on a copy of the list and hands it back on Save.
- * Parented to the Burp frame (BApp rule 8). Fetching an OAuth 2.0 token is
- * delegated to the tab, which sends it through Burp on the background worker.
+ * Editor for auth profiles, shown in Burp's Settings dialog (Settings &gt;
+ * Extensions &gt; BetterSwaggerParser) through {@link ExtensionSettingsPanel}.
+ * Like Burp's own settings it has no Save button: edits are applied to the tab
+ * shortly after the user stops typing, and immediately when a profile is added,
+ * removed or another one is selected. Fetching an OAuth 2.0 token is delegated to
+ * the tab, which sends it through Burp on the background worker. EDT only.
  */
-final class AuthProfilesDialog extends JDialog {
+final class AuthProfilesPanel {
+
+    private final JPanel root = new JPanel(new BorderLayout(8, 8));
+    private final Consumer<List<AuthProfile>> onChange;
+    /** Applies typed edits once the user pauses. */
+    private final javax.swing.Timer editTimer = new javax.swing.Timer(400, e -> apply());
+    /** True while the form is filled from a profile: those changes are not edits. */
+    private boolean loading;
 
     private final List<AuthProfile> working;
     private final DefaultListModel<String> names = new DefaultListModel<>();
@@ -65,22 +73,40 @@ final class AuthProfilesDialog extends JDialog {
     private final JTextField authorizeUrl = new JTextField(32);
     private final JTextField redirectUri = new JTextField(32);
 
-    AuthProfilesDialog(Frame owner, List<AuthProfile> profiles,
-                       BiConsumer<AuthProfile, Consumer<AuthProfile>> tokenFetcher,
-                       Consumer<List<AuthProfile>> onSave) {
-        super(owner, "Auth profiles", true);
-        this.working = new ArrayList<>(profiles);
+    AuthProfilesPanel(BiConsumer<AuthProfile, Consumer<AuthProfile>> tokenFetcher,
+                      Consumer<List<AuthProfile>> onChange) {
+        this.working = new ArrayList<>();
         this.tokenFetcher = tokenFetcher;
-        working.forEach(p -> names.addElement(p.name()));
+        this.onChange = onChange;
+        editTimer.setRepeats(false);
 
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                commit();
+            if (!e.getValueIsAdjusting() && !loading) {
+                apply();
                 load(list.getSelectedIndex());
             }
         });
-        typeBox.addActionListener(e -> showCard());
+        typeBox.addActionListener(e -> {
+            showCard();
+            edited();
+        });
+        for (javax.swing.text.JTextComponent field : new javax.swing.text.JTextComponent[]{nameField, tokenField,
+                basicUser, basicPass, keyName, keyValue, tokenUrl, clientId, clientSecret, scope, oauthUser, oauthPass,
+                authorizeUrl, redirectUri}) {
+            field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { edited(); }
+                @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { edited(); }
+                @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { edited(); }
+            });
+        }
+        keyLocation.addActionListener(e -> edited());
+        clientAuthInHeader.addActionListener(e -> edited());
+        tokenStatus.putClientProperty("html.disable", Boolean.TRUE);
+        list.putClientProperty("html.disable", Boolean.TRUE);
+        javax.swing.DefaultListCellRenderer plain = new javax.swing.DefaultListCellRenderer();
+        plain.putClientProperty("html.disable", Boolean.TRUE);
+        list.setCellRenderer(plain);
 
         JPanel left = new JPanel(new BorderLayout(0, 4));
         JScrollPane listScroll = new JScrollPane(list);
@@ -114,33 +140,91 @@ final class AuthProfilesDialog extends JDialog {
         editor.add(cardPanel, BorderLayout.CENTER);
         editor.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
 
-        JPanel bottom = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        bottom.add(button("Save", () -> {
-            commit();
-            onSave.accept(List.copyOf(working));
-            dispose();
-        }));
-        bottom.add(button("Cancel", this::dispose));
-
-        JPanel content = new JPanel(new BorderLayout(8, 8));
-        content.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        content.add(left, BorderLayout.WEST);
-        content.add(editor, BorderLayout.CENTER);
-        content.add(bottom, BorderLayout.SOUTH);
-        setContentPane(content);
+        JLabel hint = new JLabel("The profile selected in the tab's Auth box is applied to every request. "
+                + "Changes apply as you type.");
+        root.add(hint, BorderLayout.NORTH);
+        root.add(left, BorderLayout.WEST);
+        root.add(editor, BorderLayout.CENTER);
         setEditorEnabled(false);
-        pack();
-        setLocationRelativeTo(owner);
-        if (!working.isEmpty()) {
+    }
+
+    JPanel component() {
+        return root;
+    }
+
+    /** A field changed: apply once the user pauses. */
+    private void edited() {
+        if (!loading && editing >= 0) {
+            editTimer.restart();
+        }
+    }
+
+    /** Apply a pending edit now (unload). */
+    void flush() {
+        if (editTimer.isRunning()) {
+            apply();
+        }
+    }
+
+    /** Write the form back and hand the list to the tab. */
+    private void apply() {
+        editTimer.stop();
+        if (commit()) {
+            onChange.accept(List.copyOf(working));
+        }
+    }
+
+    /**
+     * Show the tab's profiles. When only tokens changed (a refresh in the
+     * background) the form is left alone, so nothing the user is typing is lost.
+     */
+    void showProfiles(List<AuthProfile> profiles) {
+        if (sameNames(profiles)) {
+            for (int i = 0; i < profiles.size(); i++) {
+                AuthProfile p = profiles.get(i);
+                working.set(i, working.get(i).withTokens(p.accessToken(), p.expiresAtMillis(), p.refreshToken()));
+            }
+            if (editing >= 0 && editing < working.size()) {
+                tokenStatus.setText(describeToken(working.get(editing)));
+            }
+            return;
+        }
+        editTimer.stop();
+        loading = true;
+        try {
+            editing = -1;
+            working.clear();
+            working.addAll(profiles);
+            names.clear();
+            working.forEach(p -> names.addElement(p.name()));
+        } finally {
+            loading = false;
+        }
+        if (working.isEmpty()) {
+            setEditorEnabled(false);
+        } else {
             list.setSelectedIndex(0);
         }
     }
 
+    private boolean sameNames(List<AuthProfile> profiles) {
+        if (profiles.size() != working.size()) {
+            return false;
+        }
+        for (int i = 0; i < profiles.size(); i++) {
+            if (!profiles.get(i).name().equals(working.get(i).name())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void add() {
-        commit();
+        apply();
         AuthProfile p = AuthProfile.of(uniqueName("profile " + (working.size() + 1), -1), AuthProfile.Type.BEARER);
         working.add(p);
         names.addElement(p.name());
+        onChange.accept(List.copyOf(working));
         list.setSelectedIndex(working.size() - 1);
     }
 
@@ -149,9 +233,11 @@ final class AuthProfilesDialog extends JDialog {
         if (i < 0) {
             return;
         }
+        editTimer.stop();
         editing = -1;
         working.remove(i);
         names.remove(i);
+        onChange.accept(List.copyOf(working));
         if (!working.isEmpty()) {
             list.setSelectedIndex(Math.min(i, working.size() - 1));
         } else {
@@ -159,10 +245,10 @@ final class AuthProfilesDialog extends JDialog {
         }
     }
 
-    /** Write the form back into the profile being edited. */
-    private void commit() {
+    /** Write the form back into the profile being edited; true when it changed. */
+    private boolean commit() {
         if (editing < 0 || editing >= working.size()) {
-            return;
+            return false;
         }
         AuthProfile old = working.get(editing);
         AuthProfile.Type type = (AuthProfile.Type) typeBox.getSelectedItem();
@@ -176,11 +262,31 @@ final class AuthProfilesDialog extends JDialog {
                 scope.getText().trim(), clientAuthInHeader.isSelected(),
                 old.accessToken(), old.expiresAtMillis(), old.refreshToken(),
                 authorizeUrl.getText().trim(), redirectUri.getText().trim());
+        if (updated.equals(old)) {
+            return false;
+        }
         working.set(editing, updated);
-        names.set(editing, updated.name());
+        if (!names.get(editing).equals(updated.name())) {
+            loading = true;
+            try {
+                names.set(editing, updated.name());
+            } finally {
+                loading = false;
+            }
+        }
+        return true;
     }
 
     private void load(int i) {
+        loading = true;
+        try {
+            fill(i);
+        } finally {
+            loading = false;
+        }
+    }
+
+    private void fill(int i) {
         editing = i;
         if (i < 0 || i >= working.size()) {
             setEditorEnabled(false);
@@ -211,7 +317,7 @@ final class AuthProfilesDialog extends JDialog {
     }
 
     private void getToken() {
-        commit();
+        apply();
         int index = editing;
         if (index < 0) {
             return;
@@ -228,6 +334,7 @@ final class AuthProfilesDialog extends JDialog {
                 if (editing == index) {
                     tokenStatus.setText(describeToken(working.get(index)));
                 }
+                onChange.accept(List.copyOf(working));
             }
         });
     }

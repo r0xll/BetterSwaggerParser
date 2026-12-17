@@ -1,6 +1,5 @@
 package io.github.r0xll.betterswagger.burp;
 
-import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import io.github.r0xll.betterswagger.core.AuthProfile;
@@ -39,26 +38,39 @@ final class TokenService {
     private final Transport transport;
     private final Consumer<AuthProfile> onUpdate;
     private final LongSupplier clock;
+    private final java.util.function.UnaryOperator<String> noResponseHint;
     private final Map<String, State> latest = new ConcurrentHashMap<>();
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
-    TokenService(MontoyaApi api, Consumer<AuthProfile> onUpdate) {
-        this(burpTransport(api), onUpdate, System::currentTimeMillis);
+    TokenService(NetworkSettings network, Consumer<AuthProfile> onUpdate) {
+        this(burpTransport(network), onUpdate, System::currentTimeMillis, network::noResponseHint);
     }
 
     TokenService(Transport transport, Consumer<AuthProfile> onUpdate, LongSupplier clock) {
+        this(transport, onUpdate, clock, url -> "");
+    }
+
+    private TokenService(Transport transport, Consumer<AuthProfile> onUpdate, LongSupplier clock,
+                         java.util.function.UnaryOperator<String> noResponseHint) {
         this.transport = transport;
         this.onUpdate = onUpdate;
         this.clock = clock;
+        this.noResponseHint = noResponseHint;
     }
 
-    private static Transport burpTransport(MontoyaApi api) {
+    /** Token requests carry client secrets and passwords: upstream TLS is verified unless the user opted out. */
+    private static Transport burpTransport(NetworkSettings network) {
         return (url, headers, body) -> {
             HttpRequest request = HttpRequest.httpRequestFromUrl(url).withMethod("POST");
             for (Map.Entry<String, String> h : headers.entrySet()) {
                 request = request.withHeader(h.getKey(), h.getValue());
             }
-            HttpRequestResponse rr = api.http().sendRequest(request.withBody(body));
+            HttpRequestResponse rr;
+            try {
+                rr = network.send(request.withBody(body));
+            } catch (RuntimeException e) {
+                return new Object[]{-1, ""};
+            }
             if (rr == null || !rr.hasResponse()) {
                 return new Object[]{-1, ""};
             }
@@ -134,7 +146,7 @@ final class TokenService {
         Object[] response = transport.post(url, OAuth2Client.requestHeaders(p), body);
         int status = (Integer) response[0];
         if (status < 0) {
-            throw new SpecException("No response from the token endpoint.");
+            throw new SpecException("No response from the token endpoint." + noResponseHint.apply(url));
         }
         try {
             return OAuth2Client.parseResponse((String) response[1], clock.getAsLong());

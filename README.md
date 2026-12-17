@@ -155,7 +155,17 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
 - **Saved state stays in the project file**: auth profiles (tokens and passwords
   included) are stored in the Burp project, never in Burp's global preferences,
   so they live and die with the engagement's project. A saved document is parsed
-  again on load with the same hardened parsers.
+  again on load with the same hardened parsers. The only global preference is the
+  TLS verification switch below.
+- **TLS certificates are verified** on the extension's own fetches (spec URLs,
+  external `$ref`s, OAuth 2.0 token requests). For a lab or internal server with
+  a self-signed certificate, untick *Verify TLS certificates* under
+  **Settings > Extensions > BetterSwaggerParser**. Requests you send to Repeater,
+  Intruder, the Site map or the scanner follow Burp's own settings.
+- **Passive detection is bounded**: only JSON, YAML, XML, script and plain-text
+  responses (plus HTML at a WCF `/help` page) up to 25 MiB are looked at, and only
+  their first 64 KiB is decoded and searched. The context menu uses the same check
+  and reads the full body on the background worker.
 - **Negative tests stay proof-level**: values break the document's own
   constraints (bounds, lengths, enums, formats, types) and carry no injection
   payloads; `pattern` regexes from the document are never kept or evaluated.
@@ -236,8 +246,9 @@ Repeater / Intruder / Organizer / Site map, auth profiles, Postman import,
 *Fill from Proxy*, *Send & collect* and the auth matrix all work on Community (Intruder runs are throttled there, as
 usual). The two Scanner-backed features — the **Active
 scan** button and the passive *exposed spec* issue — require **Professional**;
-on Community they are simply unavailable and the extension loads and runs
-normally without them.
+on Community the button is disabled (its tooltip says why), the passive checks
+are not registered, and everything else runs normally. To scan from a
+Professional install, use *Add to Site map* or *Export ▸ OpenAPI* there.
 
 ## Usage
 
@@ -289,8 +300,10 @@ different host than the spec.
   your own (e.g. `https://staging.example.com/v1`). Requests are built against it.
 - **Custom headers**: one `Name: value` per line, added to every request and
   overriding everything else.
-- **Auth**: click *Profiles...* to add one or more auth profiles, then pick the
-  active one in the **Auth** box (*None* keeps the document's own auth). For
+- **Auth**: add one or more auth profiles under **Settings > Extensions >
+  BetterSwaggerParser** (the *Profiles...* button points there; edits apply as
+  you type), then pick the active one in the **Auth** box (*None* keeps the
+  document's own auth). For
   OAuth 2.0, fill in the token URL and client details and click *Get token*
   (also available next to the Auth box when the token expires). Switching
   profiles is the quickest way to replay requests as another user when testing
@@ -339,7 +352,9 @@ petId=1337                 # every parameter named petId
   SOAP operation, look at the envelope in the preview and add e.g.
   `accountId=1337`.
 
-The **Request preview** updates as you edit values, headers or the auth profile.
+The **Request preview** is Burp's own read-only HTTP editor (Pretty / Raw / Hex,
+syntax highlighting) and updates shortly after you stop editing values, headers or
+the auth profile.
 
 ### 4. Send and scan
 
@@ -350,7 +365,8 @@ Select one or more endpoints (use the filter box to narrow the list) and:
   every parameter and body-field value already marked as a payload position, so
   you can pick a payload list and start.
 - **Add to Site map**: issues the requests through Burp and adds the responses.
-- **Active scan (Pro)**: queues the requests in a Burp active audit.
+- **Active scan** (Professional only; disabled on Community): queues the requests
+  in a Burp active audit.
 
 ### 5. Triage responses and test authorization
 
