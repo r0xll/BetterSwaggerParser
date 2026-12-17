@@ -84,7 +84,10 @@ public final class RequestBuilder {
         String basePath = base.getPath() == null ? "" : stripTrailingSlash(base.getPath());
 
         // Path parameters: substitute into the template, URL-encoding each value.
-        String path = endpoint.path();
+        // A literal U+E000 / U+E001 in the untrusted template would be taken for a
+        // marker: percent-encode it (its UTF-8 bytes) like any other non-ASCII character.
+        String path = endpoint.path().replace(String.valueOf(OPEN), "%EE%80%80")
+                .replace(String.valueOf(CLOSE), "%EE%80%81");
         List<String> query = new ArrayList<>();
         List<String> cookies = new ArrayList<>();
         // Preserve insertion order; user headers applied last so they can override.
@@ -110,14 +113,15 @@ public final class RequestBuilder {
             // The document's own auth (placeholders, or real values from a Postman collection).
             for (SecurityRequirement sr : endpoint.security()) {
                 switch (sr.kind()) {
-                    case HEADER -> putHeaderIfAbsent(headers, sr.parameterName(), sr.placeholderValue());
+                    case HEADER -> putHeaderIfAbsent(headers, sr.parameterName(),
+                            literal(sr.placeholderValue(), markValues));
                     case QUERY -> query.add(encode(sr.parameterName()) + "=" + encode(sr.placeholderValue()));
                     case COOKIE -> cookies.add(encode(sr.parameterName()) + "=" + encode(sr.placeholderValue()));
                 }
             }
         } else {
             // An active auth profile replaces it, and overrides parameters of the same name.
-            profile.headers().forEach((name, value) -> putHeader(headers, name, value));
+            profile.headers().forEach((name, value) -> putHeader(headers, name, literal(value, markValues)));
             profile.query().forEach((name, value) -> replacePair(query, name, value));
             profile.cookies().forEach((name, value) -> replacePair(cookies, name, value));
         }
@@ -137,7 +141,7 @@ public final class RequestBuilder {
         sb.append("Host: ").append(hostHeader(host, port, secure)).append("\r\n");
 
         if (endpoint.hasBody() && endpoint.requestContentType() != null) {
-            putHeaderIfAbsent(headers, "Content-Type", endpoint.requestContentType());
+            putHeaderIfAbsent(headers, "Content-Type", literal(endpoint.requestContentType(), markValues));
         }
         if (!cookies.isEmpty()) {
             putHeaderIfAbsent(headers, "Cookie", String.join("; ", cookies));
@@ -147,7 +151,7 @@ public final class RequestBuilder {
 
         // User-supplied headers win over everything synthesized above.
         if (extraHeaders != null) {
-            extraHeaders.forEach((name, value) -> putHeader(headers, name, value));
+            extraHeaders.forEach((name, value) -> putHeader(headers, name, literal(value, markValues)));
         }
 
         String body = endpoint.hasBody() ? endpoint.requestBody() : "";
@@ -157,7 +161,7 @@ public final class RequestBuilder {
         }
 
         for (Map.Entry<String, String> h : headers.entrySet()) {
-            sb.append(sanitizeHeaderName(h.getKey())).append(": ")
+            sb.append(sanitizeHeaderName(literal(h.getKey(), markValues))).append(": ")
               .append(sanitizeHeaderValue(h.getValue())).append("\r\n");
         }
         sb.append("\r\n");
@@ -173,6 +177,11 @@ public final class RequestBuilder {
 
     private static String mark(String value, boolean markValues) {
         return markValues ? OPEN + strip(value) + CLOSE : value;
+    }
+
+    /** Text that is never a payload position: drop marker characters it may carry. */
+    private static String literal(String s, boolean markValues) {
+        return markValues && s != null ? strip(s) : s;
     }
 
     private static String strip(String s) {
@@ -226,7 +235,41 @@ public final class RequestBuilder {
     private static final java.util.regex.Pattern XML_LEAF =
             java.util.regex.Pattern.compile(">([^<>]*[^<>\\s][^<>]*)</");
 
-    /** Bracket the body's field values: JSON scalars, XML leaf text, form values. */
+    private static final java.util.regex.Pattern BOUNDARY =
+            java.util.regex.Pattern.compile("(?i)boundary=\"?([^\";\\s]{1,200})\"?");
+
+    /** Text parts of a multipart/form-data body; part headers and file parts are left alone. */
+    static void multipartRanges(String body, String contentType, List<int[]> ranges) {
+        java.util.regex.Matcher b = BOUNDARY.matcher(contentType);
+        if (!b.find()) {
+            return;
+        }
+        String delimiter = "--" + b.group(1);
+        int at = body.startsWith(delimiter) ? 0 : body.indexOf("\r\n" + delimiter);
+        if (at > 0) {
+            at += 2;
+        }
+        while (at >= 0 && ranges.size() < MAX_POSITIONS) {
+            int after = at + delimiter.length();
+            if (!body.startsWith("\r\n", after)) {
+                return; // closing delimiter ("--") or malformed
+            }
+            int partStart = after + 2;
+            int headersEnd = body.indexOf("\r\n\r\n", partStart);
+            int next = body.indexOf("\r\n" + delimiter, partStart);
+            if (headersEnd < 0 || next < 0 || headersEnd > next) {
+                return;
+            }
+            String headers = body.substring(partStart, headersEnd).toLowerCase(java.util.Locale.ROOT);
+            int valueStart = headersEnd + 4;
+            if (!headers.contains("filename=") && next > valueStart) {
+                ranges.add(new int[]{valueStart, next});
+            }
+            at = next + 2;
+        }
+    }
+
+    /** Bracket the body's field values: JSON scalars, XML leaf text, form values, multipart text parts. */
     static String markBody(String body, String contentType) {
         String clean = strip(body);
         String ct = contentType == null ? "" : contentType.toLowerCase(java.util.Locale.ROOT);
@@ -238,6 +281,8 @@ public final class RequestBuilder {
             while (m.find() && ranges.size() < MAX_POSITIONS) {
                 ranges.add(new int[]{m.start(1), m.end(1)});
             }
+        } else if (ct.startsWith("multipart/form-data")) {
+            multipartRanges(clean, contentType, ranges); // the boundary is case-sensitive
         } else if (ct.contains("x-www-form-urlencoded")) {
             int start = 0;
             for (String pair : clean.split("&", -1)) {

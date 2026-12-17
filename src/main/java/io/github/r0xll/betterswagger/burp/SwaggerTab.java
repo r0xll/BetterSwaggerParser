@@ -794,6 +794,7 @@ final class SwaggerTab {
                     authProfiles.set(i, authProfiles.get(i).withToken(updated.accessToken(), updated.expiresAtMillis()));
                 }
             }
+            saveProfiles(); // keep the fresh token with the project
             updatePreview();
         });
     }
