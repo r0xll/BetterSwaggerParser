@@ -212,7 +212,7 @@ final class CoveragePanel {
     private List<Endpoint> selectedEndpoints(boolean observedOnly) {
         return selectedRows().stream()
                 .filter(r -> !observedOnly || r.kind() == Coverage.Kind.SHADOW || r.kind() == Coverage.Kind.OTHER_VERSION)
-                .map(Coverage.Row::endpoint).toList();
+                .map(Coverage.Row::endpoint).filter(java.util.Objects::nonNull).toList(); // rows outside the base have none
     }
 
     private void attachMenu() {

@@ -69,9 +69,34 @@ class CoverageTest {
         Coverage.Report r = c.report();
         Coverage.Row v1 = row(r, Coverage.Kind.OTHER_VERSION, "GET", "/api/v1/users/{id}");
         assertNotNull(v1, r.rows().toString());
-        assertEquals("documented version: v2", v1.note());
+        assertTrue(v1.note().startsWith("documented version: v2; outside the base path /api/v2"), v1.note());
+        assertNull(v1.endpoint(), "a /api/v1 path sent under the /api/v2 base would be /api/v2/api/v1/...");
         assertNotNull(row(r, Coverage.Kind.OTHER_VERSION, "GET", "/api/v3/users"));
         assertEquals(0, r.outside());
+    }
+
+    @Test
+    void otherVersionInsideTheBaseKeepsASendableEndpoint() {
+        Coverage c = new Coverage(List.of(ep("GET", "/v2/users")), "/api");
+        c.observe("GET", "/api/v1/users", 200);
+        Coverage.Row v1 = row(c.report(), Coverage.Kind.OTHER_VERSION, "GET", "/v1/users");
+        assertNotNull(v1);
+        assertEquals("/v1/users", v1.endpoint().path());
+    }
+
+    @Test
+    void documentedRoutesWithAssetSuffixesAreMatched() {
+        Coverage c = new Coverage(List.of(ep("GET", "/openapi.json"), ep("GET", "/reports/{id}.txt")), "/api");
+        c.observe("GET", "/api/openapi.json", 200);
+        c.observe("GET", "/api/reports/7.txt", 200);
+        c.observe("GET", "/api/app.js", 200);
+        c.observe("GET", "/api/invoices/9.pdf", 200);
+        Coverage.Report r = c.report();
+        assertNotNull(row(r, Coverage.Kind.EXERCISED, "GET", "/openapi.json"));
+        assertNotNull(row(r, Coverage.Kind.EXERCISED, "GET", "/reports/{id}.txt"));
+        assertNull(row(r, Coverage.Kind.SHADOW, "GET", "/app.js"), "undocumented assets stay out");
+        assertNotNull(row(r, Coverage.Kind.SHADOW, "GET", "/invoices/9.pdf"), "a .pdf route is an API: " + r.rows());
+        assertEquals(3, r.observed());
     }
 
     @Test

@@ -66,7 +66,7 @@ public final class Coverage {
     private static final int MAX_STATUSES = 10;
     private static final Pattern VERSION = Pattern.compile("(?i)^v(\\d{1,3})$");
     private static final Pattern STATIC = Pattern.compile(
-            "(?i).*\\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|bmp|woff2?|ttf|otf|eot|map|html?|txt|pdf|mp4|webm)$");
+            "(?i).*\\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|bmp|woff2?|ttf|otf|eot|map|html?|txt|mp4|webm)$");
     private static final Pattern UUID = Pattern.compile(
             "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Pattern HEX = Pattern.compile("(?i)(?=.*\\d)[0-9a-f]{8,}");
@@ -79,14 +79,16 @@ public final class Coverage {
         final String path;
         final String example;
         final boolean otherVersion;
+        final boolean sendable;
         int hits;
         final Set<Integer> statuses = new TreeSet<>();
 
-        Group(String method, String path, String example, boolean otherVersion) {
+        Group(String method, String path, String example, boolean otherVersion, boolean sendable) {
             this.method = method;
             this.path = path;
             this.example = example;
             this.otherVersion = otherVersion;
+            this.sendable = sendable;
         }
     }
 
@@ -121,18 +123,26 @@ public final class Coverage {
         if (q >= 0) {
             path = path.substring(0, q);
         }
-        if (path.isEmpty() || STATIC.matcher(path).matches()) {
+        if (path.isEmpty()) {
             return;
         }
-        observed++;
+        // Asset-looking paths are noise unless the document describes them, so they
+        // are dropped only after documented routes had their chance to match.
+        boolean asset = STATIC.matcher(path).matches();
         String m = method.toUpperCase(Locale.ROOT);
 
         String version = versionsOf(path).stream().findFirst().orElse(null);
         boolean otherVersion = version != null && !documentedVersions.isEmpty()
                 && !documentedVersions.contains(version);
         if (!basePath.isEmpty() && !under(path, basePath)) {
+            if (asset) {
+                return;
+            }
+            observed++;
             if (otherVersion) {
-                group(m, path, true, status); // e.g. /api/v1/... next to a documented /api/v2
+                // e.g. /api/v1/... next to a documented /api/v2: a full path that the
+                // selected base URL cannot send, so it gets no endpoint.
+                group(m, path, true, status, false);
             } else {
                 outside++;
             }
@@ -144,6 +154,7 @@ public final class Coverage {
         }
         for (Template t : templates) {
             if (t.endpoint().method().equalsIgnoreCase(m) && t.regex().matcher(rel).matches()) {
+                observed++;
                 hits.get(t.endpoint())[0]++;
                 Set<Integer> s = endpointStatuses.get(t.endpoint());
                 if (status > 0 && s.size() < MAX_STATUSES) {
@@ -153,10 +164,14 @@ public final class Coverage {
                 return;
             }
         }
-        group(m, rel, otherVersion, status);
+        if (asset) {
+            return;
+        }
+        observed++;
+        group(m, rel, otherVersion, status, true);
     }
 
-    private void group(String method, String path, boolean otherVersion, int status) {
+    private void group(String method, String path, boolean otherVersion, int status, boolean sendable) {
         String normalized = normalize(path);
         String key = method + " " + normalized;
         Group g = groups.get(key);
@@ -164,7 +179,7 @@ public final class Coverage {
             if (groups.size() >= MAX_GROUPS) {
                 return;
             }
-            g = new Group(method, normalized, path, otherVersion);
+            g = new Group(method, normalized, path, otherVersion, sendable);
             groups.put(key, g);
         }
         g.hits++;
@@ -179,7 +194,11 @@ public final class Coverage {
             Kind kind = g.otherVersion ? Kind.OTHER_VERSION : Kind.SHADOW;
             String note = g.otherVersion ? "documented version: " + String.join(", ", documentedVersions)
                     : "not documented";
-            rows.add(new Row(kind, g.method, g.path, g.hits, join(g.statuses), note, endpointFor(g), g.example));
+            if (!g.sendable) {
+                note += "; outside the base path " + basePath + " (point the base URL at that version to send it)";
+            }
+            rows.add(new Row(kind, g.method, g.path, g.hits, join(g.statuses), note,
+                    g.sendable ? endpointFor(g) : null, g.example));
         }
         for (Map.Entry<Endpoint, int[]> e : hits.entrySet()) {
             Endpoint ep = e.getKey();
