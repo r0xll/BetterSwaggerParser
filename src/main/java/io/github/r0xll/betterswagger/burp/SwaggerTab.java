@@ -16,10 +16,8 @@ import io.github.r0xll.betterswagger.core.PostmanParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.r0xll.betterswagger.core.ParseResult;
 import io.github.r0xll.betterswagger.core.SpecException;
-import io.github.r0xll.betterswagger.core.SpecLoader;
-import io.github.r0xll.betterswagger.core.SpecParser;
 import io.github.r0xll.betterswagger.core.WcfHelpParser;
-import io.github.r0xll.betterswagger.core.XmlSpecs;
+import io.github.r0xll.betterswagger.core.DocumentRouter;
 
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
@@ -81,6 +79,7 @@ final class SwaggerTab {
     private final JTextArea paramValuesArea = new JTextArea(4, 30);
     private final JTextArea pasteArea = new JTextArea(8, 40);
     private final JTextField urlField = new JTextField(30);
+    private final javax.swing.JCheckBox bundleRefs = new javax.swing.JCheckBox("Fetch same-host external $refs");
     private final JTextArea previewArea = new JTextArea();
     private final JTextArea warningsArea = new JTextArea(4, 40);
     private final JLabel status = new JLabel("No spec loaded.");
@@ -220,7 +219,10 @@ final class SwaggerTab {
         urlPanel.add(urlField);
         JButton fetch = new JButton("Fetch via Burp");
         fetch.addActionListener(e -> fetchUrl(urlField.getText().trim()));
+        bundleRefs.setToolTipText("Off by default. When on, $refs to other files on the document's own scheme, "
+                + "host and port are fetched through Burp and bundled; other hosts are never contacted.");
         urlPanel.add(fetch);
+        urlPanel.add(bundleRefs);
         sources.addTab("URL", urlPanel);
 
         JPanel config = new JPanel(new GridLayout(2, 1));
@@ -333,7 +335,7 @@ final class SwaggerTab {
         worker.submit("load file", () -> {
             try {
                 byte[] data = Files.readAllBytes(path);
-                parseBytes(data, null);
+                parseBytes(data, null, false);
             } catch (IOException ex) {
                 showError("Could not read file: " + ex.getMessage());
             }
@@ -349,6 +351,7 @@ final class SwaggerTab {
             return;
         }
         setStatus("Fetching spec via Burp...");
+        boolean followRefs = bundleRefs.isSelected();
         worker.submit("fetch spec url", () -> {
             // BApp rule 5: fetch through Burp networking, not java.net.URL.
             HttpRequest request = HttpRequest.httpRequestFromUrl(url);
@@ -357,7 +360,7 @@ final class SwaggerTab {
                 showError("No response fetching spec URL.");
                 return;
             }
-            parseBytes(rr.response().body().getBytes(), url);
+            parseBytes(rr.response().body().getBytes(), url, followRefs);
         });
     }
 
@@ -367,40 +370,42 @@ final class SwaggerTab {
             showError("No spec text to parse.");
             return;
         }
-        worker.submit("parse text", () -> parseBytes(text.getBytes(java.nio.charset.StandardCharsets.UTF_8), sourceUrl));
+        boolean followRefs = bundleRefs.isSelected();
+        worker.submit("parse text", () -> parseBytes(text.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                sourceUrl, followRefs));
     }
 
     /**
-     * Parse an OpenAPI/Swagger spec, a Postman collection or environment, a WSDL or a
-     * WCF REST help feed (detected from the content). Runs on the background worker.
+     * Parse whatever was loaded (OpenAPI/Swagger, Postman, HAR, Insomnia, Bruno,
+     * GraphQL introspection, WSDL, OData $metadata, WCF help feed/page or AJAX
+     * proxy; see {@link DocumentRouter}). Runs on the background worker.
      */
-    private void parseBytes(byte[] data, String sourceUrl) {
+    private void parseBytes(byte[] data, String sourceUrl, boolean followRefs) {
         try {
-            if (XmlSpecs.looksLikeXml(data)) {
-                lastCollection = null;
-                ParseResult result = XmlSpecs.parse(data, sourceUrl);
-                state.saveDocument(data, sourceUrl);
-                SwingUtilities.invokeLater(() -> applyParseResult(result));
+            DocumentRouter.Routed routed = DocumentRouter.route(data, sourceUrl, postmanEnvironment,
+                    followRefs ? this::fetchRefDocument : null);
+            if (routed.kind() == DocumentRouter.Kind.POSTMAN_ENVIRONMENT) {
+                applyEnvironment(PostmanParser.readEnvironment(routed.root()),
+                        PostmanParser.environmentName(routed.root()));
                 return;
             }
-            JsonNode root = new SpecLoader().load(data);
-            if (PostmanParser.isEnvironment(root)) {
-                applyEnvironment(PostmanParser.readEnvironment(root), PostmanParser.environmentName(root));
-                return;
-            }
-            ParseResult result;
-            if (PostmanParser.isCollection(root)) {
-                lastCollection = root;
-                result = new PostmanParser().parse(root, postmanEnvironment);
-            } else {
-                lastCollection = null;
-                result = new SpecParser().parse(root, sourceUrl);
-            }
-            state.saveDocument(data, sourceUrl);
+            lastCollection = routed.kind() == DocumentRouter.Kind.POSTMAN_COLLECTION ? routed.root() : null;
+            ParseResult result = routed.result();
+            state.saveDocument(routed.document(), sourceUrl); // bundled when $refs were fetched: reloads offline
             SwingUtilities.invokeLater(() -> applyParseResult(result));
         } catch (SpecException ex) {
             showError("Failed to parse spec: " + ex.getMessage());
         }
+    }
+
+    /** Fetch one external $ref document through Burp (worker thread; same origin checked by RefBundler). */
+    private byte[] fetchRefDocument(String url) {
+        setStatus("Fetching external $ref " + url + " ...");
+        HttpRequestResponse rr = api.http().sendRequest(HttpRequest.httpRequestFromUrl(url));
+        if (!rr.hasResponse() || rr.response().statusCode() / 100 != 2) {
+            return null;
+        }
+        return rr.response().body().getBytes();
     }
 
     /** Use an environment's variables and re-parse the loaded collection with them (worker thread). */
@@ -810,7 +815,7 @@ final class SwaggerTab {
                 }
                 if (saved.document() != null) {
                     pendingBaseUrl = saved.baseUrl();
-                    worker.submit("restore document", () -> parseBytes(saved.document(), saved.source()));
+                    worker.submit("restore document", () -> parseBytes(saved.document(), saved.source(), false));
                     setStatus("Restored the saved state from this project.");
                 } else if (saved.baseUrl() != null) {
                     baseUrlBox.setSelectedItem(saved.baseUrl());
@@ -1419,7 +1424,9 @@ final class SwaggerTab {
     /** Repeater tab name: SOAP operations share one path, so they are named by operation. */
     private String repeaterName(Endpoint ep) {
         boolean named = currentSpec != null && (currentSpec.version() == ApiSpec.Version.WSDL_1_1
-                || currentSpec.version() == ApiSpec.Version.WCF_REST_HELP) && !ep.summary().isBlank();
+                || currentSpec.version() == ApiSpec.Version.WCF_REST_HELP
+                || currentSpec.version() == ApiSpec.Version.GRAPHQL
+                || currentSpec.version() == ApiSpec.Version.WCF_AJAX) && !ep.summary().isBlank();
         return named ? ep.summary() : ep.method() + " " + ep.path();
     }
 

@@ -1,7 +1,8 @@
 # BetterSwaggerParser
 
 A Burp Suite extension (Montoya API) that turns Swagger 2.0 / OpenAPI 3.0 / 3.1
-definitions, Postman collections, SOAP WSDL files and WCF REST help feeds into
+definitions, Postman / Insomnia / Bruno collections, HAR captures, GraphQL
+introspection, OData `$metadata`, SOAP WSDL files and WCF REST help pages into
 ready-to-send HTTP requests, so you can drive an API's whole surface through Repeater, Intruder,
 Organizer, the site map and the Scanner.
 
@@ -28,6 +29,26 @@ Organizer, the site map and the Scanner.
   operation's description become optional query parameters, sent once you give
   them a value. *Fetch examples* loads the service's own example request bodies
   through Burp.
+- **WCF 4 help pages** (the HTML `/help` page of .NET 4 WebHttp services) and
+  **ASP.NET AJAX proxies** (`Service.svc/jsdebug`, `/js`, `.asmx/js`): one
+  request per operation; AJAX GET arguments are JSON-encoded query parameters,
+  POST arguments a JSON body.
+- **OData `$metadata`** (v2 / v3 / v4 EDMX): list (with `$filter`, `$select`,
+  `$expand`, `$orderby`, `$top`, `$skip`, `$count` / `$inlinecount` offered as
+  optional parameters), get / create / update (`PATCH`, or `MERGE` on v2) /
+  delete by key (single, string, GUID and composite keys, inherited keys),
+  navigation properties, singletons, function and action imports. Bodies and
+  schemas come from the entity type (max lengths, required and computed
+  properties, complex and collection types).
+- **GraphQL introspection results**: one `POST` per query and mutation with the
+  operation text, typed example variables (input objects, enums, lists) and a
+  bounded selection set.
+- **HAR captures, Insomnia v4 exports and Bruno collections**: one request per
+  distinct method and path; HAR IDs (`/users/42`, UUIDs, hashes) are grouped into
+  `{id}` path parameters with the captured value as the example. Static files,
+  page loads and CORS preflights are skipped; `Authorization`, `Cookie` and
+  `Proxy-Authorization` headers are dropped (use an auth profile). Insomnia and
+  Bruno environment variables are resolved.
 - **Endpoint table** with a live filter, a selectable base URL (from the spec's
   `servers` / `host`+`basePath`, or a collection's hosts), and a custom-headers
   field applied to every request.
@@ -78,16 +99,23 @@ Organizer, the site map and the Scanner.
   typed examples (your values included); request bodies get a schema inferred
   from their example.
 - **Passive detection** of exposed API definitions: responses that are Swagger /
-  OpenAPI documents, WSDLs or WCF REST help feeds are flagged as an informational scan issue (no extra traffic).
+  OpenAPI documents, WSDLs, WCF help feeds or pages, ASP.NET AJAX proxies, OData
+  `$metadata` or GraphQL introspection results are flagged as an informational
+  scan issue (no extra traffic).
 
 ## Security model
 
 The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
 
-- **External `$ref`s are never fetched.** Only internal `#/...` JSON pointers are
-  resolved, with cycle detection and a depth cap. External / relative / URL
-  references are reported as warnings and left unresolved — so a hostile spec
-  cannot drive an SSRF or local-file read, and nothing bypasses Burp networking.
+- **External `$ref`s are not fetched by default.** Only internal `#/...` JSON
+  pointers are resolved, with cycle detection and a depth cap. External /
+  relative / URL references are reported as warnings and left unresolved — so a
+  hostile spec cannot drive an SSRF or local-file read. *Fetch same-host external
+  $refs* (off by default) fetches only documents on the **same scheme, host and
+  port** as the document you fetched, through Burp, at most 50 documents and
+  25 MB in total; references to any other host, `file:` URLs and user-info URLs
+  are never followed, and a document's own `x-bundled` section is discarded
+  rather than trusted.
 - **Hardened loading.** Input is size-capped; Jackson `StreamReadConstraints`
   bound nesting depth, token and document length; SnakeYAML `LoaderOptions` bound
   code points and nesting and forbid recursive keys. Only the tree model is used —
@@ -110,6 +138,11 @@ The extension treats every spec as untrusted content (PortSwigger BApp rule 1):
   entities, DTDs, schemas and XInclude are disabled; `wsdl:import` and schema
   imports/includes are never fetched, only reported. Generated envelopes drop
   element names that are not valid XML names and escape every value.
+- **Request collections are untrusted too**: HAR, Insomnia and Bruno files never
+  supply credentials (they are dropped with a warning), Insomnia template tags and
+  Bruno scripts are never run, file-upload parts are never read from disk, and
+  imports are capped (2,000 requests, 1 MiB per body). HTML help pages and AJAX
+  proxies are read with bounded scanners, never executed or rendered.
 - **WCF help feeds never choose where requests go**: their links are not
   followed while parsing. *Fetch examples* requests only the example's path
   under the base URL you picked, and keeps a response only if it parses as XML
@@ -202,13 +235,18 @@ normally without them.
 Open the **BetterSwaggerParser** tab and pick a source:
 
 - **File**: *Choose spec / collection / WSDL...* takes Swagger 2.0, OpenAPI 3.x
-  (JSON or YAML), a Postman collection export, a WSDL 1.1 file, or a saved WCF
-  REST help feed.
+  (JSON or YAML), a Postman collection export, an Insomnia v4 export, a Bruno
+  collection (JSON export), a HAR file, a GraphQL introspection result, an OData
+  `$metadata` document, a WSDL 1.1 file, or a saved WCF REST help feed / help
+  page / AJAX proxy script. The format is detected from the content.
 - **Paste**: paste the document and click *Parse pasted spec*.
 - **URL**: enter the spec's URL (e.g. `https://host/service.asmx?wsdl` or
   `https://host/Service/help` for a WCF REST service) and click
   *Fetch via Burp* (it goes through Burp, so upstream proxies and session rules
-  apply).
+  apply). Tick *Fetch same-host external $refs* for a document split across
+  files (`$ref: schemas/pet.yaml#/Pet`): those files are fetched through Burp from
+  the same origin and bundled, and the bundled document is what is saved with the
+  project, so it reloads offline.
 - **Context menu**: right-click a Proxy / Repeater message whose response is a
   spec, then *Send to BetterSwaggerParser*.
 
@@ -223,6 +261,12 @@ from without `/help`. The feed itself usually names the server's internal addres
 Operations with a request body start with an empty placeholder: pick the base URL
 and click *Fetch examples* to load the service's example bodies through Burp. A
 single `<entry>` copied out of a feed can be pasted too.
+
+For **OData**, fetch `https://host/service.svc/$metadata`; the base URL is the
+service root. For **GraphQL**, the request path is taken from the URL the
+introspection result was fetched from (else `/graphql`): run the standard
+introspection query in Repeater, then send the response to the tab with the
+context menu. For an **ASP.NET AJAX** service, fetch `Service.svc/jsdebug`.
 
 Check the **Warnings** tab after loading: it lists external `$ref`s that were
 not fetched, undefined Postman variables, ignored scripts, and base URLs on a
@@ -411,7 +455,9 @@ settings: auth profiles apply to requests sent from the tab, not to the export.
 ```
 
 The Burp-independent core (`io.github.r0xll.betterswagger.core`) is covered by
-JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman, WSDL and WCF help-feed fixtures, XXE and
+JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman, Insomnia, Bruno, HAR, GraphQL,
+OData v2 / v4, WSDL, WCF help-feed / help-page / AJAX-proxy fixtures, same-origin
+`$ref` bundling, XXE and
 entity-expansion refusal, SOAP envelope generation, body-field values, cyclic and
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token
