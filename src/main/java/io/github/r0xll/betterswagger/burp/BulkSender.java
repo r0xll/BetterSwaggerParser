@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Sends a batch of requests through Burp's networking (BApp rule 5) on a
@@ -24,11 +25,25 @@ import java.util.function.Consumer;
  */
 final class BulkSender {
 
-    /** One request to send; {@code row} / {@code column} place it in the auth matrix (-1 outside it). */
-    record Job(Endpoint endpoint, String profile, int row, int column, HttpRequest request) { }
+    /**
+     * One request to send; {@code row} / {@code column} place it in the auth matrix (-1 outside it).
+     * {@code check}, when set, runs on the sending thread on the stored exchange and returns a note
+     * for the Results table (e.g. response-schema mismatches); it must not keep the exchange.
+     */
+    record Job(Endpoint endpoint, String profile, int row, int column, HttpRequest request,
+               Function<HttpRequestResponse, String> check) {
+        Job(Endpoint endpoint, String profile, int row, int column, HttpRequest request) {
+            this(endpoint, profile, row, column, request, null);
+        }
+    }
 
     /** Outcome of one job: status is -1 when there was no response. */
-    record Result(Job job, HttpRequestResponse exchange, int status, int length, long millis, String error) { }
+    record Result(Job job, HttpRequestResponse exchange, int status, int length, long millis, String error,
+                  String note) {
+        Result(Job job, HttpRequestResponse exchange, int status, int length, long millis, String error) {
+            this(job, exchange, status, length, millis, error, "");
+        }
+    }
 
     /** A running batch. */
     static final class Run {
@@ -118,6 +133,19 @@ final class BulkSender {
         return run;
     }
 
+    private String note(Job job, HttpRequestResponse stored) {
+        if (job.check() == null) {
+            return "";
+        }
+        try {
+            String note = job.check().apply(stored);
+            return note == null ? "" : note;
+        } catch (RuntimeException e) {
+            worker.logError("Response check failed: " + job.endpoint().method() + " " + job.endpoint().path(), e);
+            return "";
+        }
+    }
+
     private Result send(Job job, AtomicInteger logged) {
         long start = System.nanoTime();
         try {
@@ -129,7 +157,7 @@ final class BulkSender {
             }
             HttpRequestResponse stored = exchange.copyToTempFile();
             return new Result(job, stored, stored.response().statusCode(), stored.response().body().length(),
-                    millis, null);
+                    millis, null, note(job, stored));
         } catch (RuntimeException e) {
             if (logged.incrementAndGet() <= MAX_LOGGED_ERRORS) {
                 worker.logError("Request failed: " + job.endpoint().method() + " " + job.endpoint().path(), e);

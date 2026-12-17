@@ -19,13 +19,14 @@ public final class Param {
     private final ObjectNode schema;
     private final boolean userValue;
     private final boolean sentByDefault;
+    private final ObjectNode constraints;
 
     public Param(String name, Location in, boolean required, String exampleValue) {
         this(name, in, required, exampleValue, null);
     }
 
     public Param(String name, Location in, boolean required, String exampleValue, ObjectNode schema) {
-        this(name, in, required, exampleValue, schema, false, true);
+        this(name, in, required, exampleValue, schema, false, true, null);
     }
 
     /**
@@ -36,11 +37,11 @@ public final class Param {
      * what the request does.
      */
     public static Param documented(String name, Location in, String hint) {
-        return new Param(name, in, false, hint, null, false, false);
+        return new Param(name, in, false, hint, null, false, false, null);
     }
 
     private Param(String name, Location in, boolean required, String exampleValue,
-                  ObjectNode schema, boolean userValue, boolean sentByDefault) {
+                  ObjectNode schema, boolean userValue, boolean sentByDefault, ObjectNode constraints) {
         this.name = name;
         this.in = in;
         this.required = required;
@@ -48,6 +49,22 @@ public final class Param {
         this.schema = schema == null ? SchemaSanitizer.stringSchema() : schema.deepCopy();
         this.userValue = userValue;
         this.sentByDefault = sentByDefault;
+        this.constraints = constraints;
+    }
+
+    /**
+     * The parameter's full schema as a {@link SchemaSnapshot} (bounds, lengths,
+     * enum, format kept), or null when unknown. A copy. Used to build negative tests;
+     * never exported.
+     */
+    public ObjectNode constraints() { return constraints == null ? null : constraints.deepCopy(); }
+
+    ObjectNode constraintsNode() { return constraints; }
+
+    /** The same parameter with a constraint snapshot attached. */
+    public Param withConstraints(ObjectNode snapshot) {
+        return new Param(name, in, required, exampleValue, schema, userValue, sentByDefault,
+                snapshot == null ? null : snapshot.deepCopy());
     }
 
     public String name() { return name; }
@@ -76,6 +93,6 @@ public final class Param {
 
     /** The same parameter with a value supplied by the user, e.g. a real ID. */
     public Param withExampleValue(String value) {
-        return new Param(name, in, required, value, schema, true, sentByDefault);
+        return new Param(name, in, required, value, schema, true, sentByDefault, constraints);
     }
 }

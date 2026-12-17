@@ -452,7 +452,7 @@ final class ResultsPanel {
 
     private static final class ResponsesModel extends AbstractTableModel {
         private static final String[] COLUMNS =
-                {"#", "Method", "Path", "Summary", "Profile", "Status", "Length", "Time (ms)", "Error"};
+                {"#", "Method", "Path", "Summary", "Profile / test", "Status", "Length", "Time (ms)", "Error", "Note"};
         private final List<BulkSender.Result> rows = new ArrayList<>();
         private int seq;
         private final List<Integer> numbers = new ArrayList<>();
@@ -506,6 +506,7 @@ final class ResultsPanel {
                 case 6 -> r.length();
                 case 7 -> r.millis();
                 case 8 -> r.error() == null ? "" : r.error();
+                case 9 -> r.note() == null ? "" : r.note();
                 default -> "";
             };
         }
