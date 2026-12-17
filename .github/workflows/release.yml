@@ -50,18 +50,27 @@ jobs:
           else
             value="${GITHUB_REF_NAME#v}"
           fi
-          if ! printf '%s' "$value" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+          # Whole-string match (grep would accept one good line of a multi-line value,
+          # and a second line could then rewrite the step output).
+          case "$value" in
+            *$'\n'* | *$'\r'*) echo "Invalid version: contains a line break" >&2; exit 1 ;;
+          esac
+          if ! [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
             echo "Invalid version: $value" >&2
             exit 1
           fi
           echo "value=$value" >> "$GITHUB_OUTPUT"
 
       - name: Build and test
-        run: ./gradlew build --no-daemon --stacktrace -PreleaseVersion=${{ steps.version.outputs.value }}
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: ./gradlew build --no-daemon --stacktrace "-PreleaseVersion=$VERSION"
 
       - name: SHA-256 checksum
         working-directory: build/libs
-        run: sha256sum "BetterSwaggerParser-${{ steps.version.outputs.value }}.jar" > "BetterSwaggerParser-${{ steps.version.outputs.value }}.jar.sha256"
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: sha256sum "BetterSwaggerParser-$VERSION.jar" > "BetterSwaggerParser-$VERSION.jar.sha256"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
