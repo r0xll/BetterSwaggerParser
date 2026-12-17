@@ -437,9 +437,12 @@ back as you left it. Results, the auth matrix and fetched WCF example bodies are
 not saved (send again, or click *Fetch examples* again). On Burp Community,
 projects are temporary, so state lasts until Burp closes.
 
-### 6. Export for an API-only scan
+### 6. Export for an API-only scan and other tools
 
-**Export as OpenAPI** writes the selected endpoints (or all of them) as an
+*Export ▾* works on the selected endpoints, or all of them when nothing is
+selected.
+
+**OpenAPI 3.0 (for Burp's API scan)** writes the selected endpoints (or all of them) as an
 OpenAPI 3.0 JSON file with `servers` set to your base URL and your parameter
 values as typed examples. In Burp, start a new scan with **Import API
 definition** and choose that file. OpenAPI allows one operation per method and
@@ -447,6 +450,20 @@ path, so endpoints that share both (all operations of a SOAP port, repeated
 Postman requests) are exported once and the status line says how many were left
 out; scan SOAP operations from the tab with *Active scan* instead. Configure authentication in the scan's own
 settings: auth profiles apply to requests sent from the tab, not to the export.
+
+The other exports carry exactly what the tab would send (base URL, parameter
+values, custom headers and the active auth profile):
+
+| Export | Use it with |
+|---|---|
+| **curl script (bash / zsh)** / **(fish)** | Replay outside Burp; one commented `curl -sS -i -k -g --path-as-is` per request. Quoting follows the shell you pick (fish treats `\` and `\'` inside single quotes as escapes). Add `-x http://127.0.0.1:8080` to send through Burp. |
+| **URL list** | `nuclei -l api-urls.txt`, `httpx -l api-urls.txt` |
+| **Path wordlist** | `ffuf -u https://host/base/FUZZ -w api-paths.txt` (paths relative to the base URL's path, values filled in) |
+| **Parameter-name wordlist** | `ffuf -u 'https://host/endpoint?FUZZ=1' -w api-params.txt -fs <size>`, `arjun -w api-params.txt` (query, form and top-level JSON body names) |
+| **Copy selected as curl** | Clipboard, same quoting choices |
+
+curl scripts and copied commands include the active auth profile's credentials
+and your custom headers: the status line says so; handle the file as a secret.
 
 ## Tests
 
@@ -457,7 +474,7 @@ settings: auth profiles apply to requests sent from the tab, not to the export.
 The Burp-independent core (`io.github.r0xll.betterswagger.core`) is covered by
 JUnit 5 tests: Swagger 2.0, OpenAPI 3.0 / 3.1, Postman, Insomnia, Bruno, HAR, GraphQL,
 OData v2 / v4, WSDL, WCF help-feed / help-page / AJAX-proxy fixtures, same-origin
-`$ref` bundling, XXE and
+`$ref` bundling, curl quoting for bash and fish, URL / path / parameter wordlists, XXE and
 entity-expansion refusal, SOAP envelope generation, body-field values, cyclic and
 external `$ref`s, YAML alias bombs, deeply nested documents, bounded variable
 expansion, request-line and header injection, auth profiles and OAuth 2.0 token

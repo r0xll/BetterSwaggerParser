@@ -138,7 +138,18 @@ public final class RequestBuilder {
 
         StringBuilder sb = new StringBuilder();
         sb.append(endpoint.method()).append(' ').append(requestTarget).append(" HTTP/1.1\r\n");
-        sb.append("Host: ").append(hostHeader(host, port, secure)).append("\r\n");
+        // A custom Host header (virtual-host testing) replaces the derived one: one Host line, never two.
+        String hostValue = hostHeader(host, port, secure);
+        String customHost = null;
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> h : extraHeaders.entrySet()) {
+                if (h.getKey() != null && h.getKey().trim().equalsIgnoreCase("Host") && h.getValue() != null) {
+                    customHost = h.getKey();
+                    hostValue = literal(h.getValue(), markValues);
+                }
+            }
+        }
+        sb.append("Host: ").append(sanitizeHeaderValue(hostValue)).append("\r\n");
 
         if (endpoint.hasBody() && endpoint.requestContentType() != null) {
             putHeaderIfAbsent(headers, "Content-Type", literal(endpoint.requestContentType(), markValues));
@@ -151,7 +162,12 @@ public final class RequestBuilder {
 
         // User-supplied headers win over everything synthesized above.
         if (extraHeaders != null) {
-            extraHeaders.forEach((name, value) -> putHeader(headers, name, literal(value, markValues)));
+            String skip = customHost;
+            extraHeaders.forEach((name, value) -> {
+                if (!name.equals(skip)) {
+                    putHeader(headers, name, literal(value, markValues));
+                }
+            });
         }
 
         String body = endpoint.hasBody() ? endpoint.requestBody() : "";
