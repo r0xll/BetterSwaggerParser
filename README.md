@@ -201,6 +201,17 @@ tracks the tag via `-PreleaseVersion`), creates the release, generates notes, an
 attaches the jar. You can also trigger it manually from the **Actions** tab
 (*release* → *Run workflow*) by entering a version.
 
+### Verifying a download
+
+Each release (and the rolling `latest` build) ships a `.sha256` file and a
+GitHub build-provenance attestation that ties the jar to the workflow run that
+built it:
+
+```bash
+sha256sum -c BetterSwaggerParser-1.12.0.jar.sha256
+gh attestation verify BetterSwaggerParser-1.12.0.jar --repo r0xll/BetterSwaggerParser
+```
+
 ### Rolling `latest` build
 
 Every push to `main` also republishes a single prerelease tagged
@@ -466,6 +477,10 @@ curl scripts and copied commands include the active auth profile's credentials
 and your custom headers: the status line says so; handle the file as a secret.
 
 ## Tests
+
+CI also runs CodeQL (`security-extended`) on every push and pull request to
+`main`, validates the Gradle wrapper, and Dependabot proposes weekly Gradle and
+Actions updates.
 
 ```bash
 ./gradlew test

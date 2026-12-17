@@ -8,7 +8,6 @@ import io.github.r0xll.betterswagger.core.AuthProfile;
 import io.github.r0xll.betterswagger.core.AuthValues;
 import io.github.r0xll.betterswagger.core.OAuth2Client;
 import io.github.r0xll.betterswagger.core.Endpoint;
-import io.github.r0xll.betterswagger.core.OpenApiExporter;
 import io.github.r0xll.betterswagger.core.Param;
 import io.github.r0xll.betterswagger.core.ParamValues;
 import io.github.r0xll.betterswagger.core.ProxyValueHarvester;
@@ -18,7 +17,6 @@ import io.github.r0xll.betterswagger.core.ParseResult;
 import io.github.r0xll.betterswagger.core.SpecException;
 import io.github.r0xll.betterswagger.core.WcfHelpParser;
 import io.github.r0xll.betterswagger.core.DocumentRouter;
-import io.github.r0xll.betterswagger.core.RequestExports;
 
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
@@ -85,7 +83,7 @@ final class SwaggerTab {
     private final JTextArea warningsArea = new JTextArea(4, 40);
     private final JLabel status = new JLabel("No spec loaded.");
 
-    private final OpenApiExporter exporter = new OpenApiExporter();
+    private final ExportActions exports;
     private ApiSpec currentSpec;
 
     // Postman state, written on the worker and read on both threads.
@@ -120,6 +118,7 @@ final class SwaggerTab {
         this.results = new ResultsPanel(api, worker, dispatcher);
         this.sender = new BulkSender(api, worker);
         this.coverage = new CoveragePanel(api, worker, new CoverageHost());
+        this.exports = new ExportActions(api, worker, new ExportHost());
         this.tokens = new TokenService(api, this::applyTokenUpdate);
         this.state = new ProjectState(api);
         saveTimer.setRepeats(false);
@@ -313,30 +312,9 @@ final class SwaggerTab {
         testsMenu.add(massCommon);
         tests.addActionListener(e -> testsMenu.show(tests, 0, tests.getHeight()));
         panel.add(tests);
-        JButton export = new JButton("Export \u25BE");
-        javax.swing.JPopupMenu exportMenu = new javax.swing.JPopupMenu();
-        exportMenu.add(menuItem("OpenAPI 3.0 (for Burp's API scan)...", this::exportAsOpenApi));
-        exportMenu.addSeparator();
-        exportMenu.add(menuItem("curl script (bash / zsh)...", () -> exportText(TextExport.CURL_POSIX)));
-        exportMenu.add(menuItem("curl script (fish)...", () -> exportText(TextExport.CURL_FISH)));
-        exportMenu.add(menuItem("URL list (nuclei, httpx)...", () -> exportText(TextExport.URLS)));
-        exportMenu.add(menuItem("Path wordlist (ffuf, feroxbuster)...", () -> exportText(TextExport.PATHS)));
-        exportMenu.add(menuItem("Parameter-name wordlist (ffuf, Arjun)...", () -> exportText(TextExport.PARAMS)));
-        exportMenu.addSeparator();
-        exportMenu.add(menuItem("Copy selected as curl (bash / zsh)", () -> copyCurl(RequestExports.Shell.POSIX)));
-        exportMenu.add(menuItem("Copy selected as curl (fish)", () -> copyCurl(RequestExports.Shell.FISH)));
-        export.setToolTipText("Exports the selection, or every endpoint when nothing is selected. Requests carry the "
-                + "base URL, values, custom headers and active auth profile.");
-        export.addActionListener(e -> exportMenu.show(export, 0, export.getHeight()));
-        panel.add(export);
+        panel.add(exports.button());
         panel.add(status);
         return panel;
-    }
-
-    private static javax.swing.JMenuItem menuItem(String label, Runnable action) {
-        javax.swing.JMenuItem item = new javax.swing.JMenuItem(label);
-        item.addActionListener(e -> action.run());
-        return item;
     }
 
     private JButton button(String label, Runnable action) {
@@ -1399,146 +1377,20 @@ final class SwaggerTab {
         return requests;
     }
 
-    /**
-     * Export the loaded spec (or the current selection) as an OpenAPI 3.0 JSON
-     * document, for feeding into Burp's "Import API definition" API scan. Building
-     * and file I/O run on the background worker (BApp rule 3).
-     */
-    private void exportAsOpenApi() {
-        if (currentSpec == null || currentSpec.endpoints().isEmpty()) {
-            showError("Load a spec first.");
-            return;
+    /** The tab state the Export menu reads (EDT). */
+    private final class ExportHost implements ExportActions.Host {
+        @Override public ApiSpec spec() { return currentSpec; }
+        @Override public List<Endpoint> selectedEndpoints() { return SwaggerTab.this.selectedEndpoints(); }
+        @Override public List<Endpoint> withValues(List<Endpoint> endpoints) { return withParamValues(endpoints); }
+        @Override public String baseUrl() { return currentBaseUrl(); }
+        @Override public Map<String, String> customHeaders() { return parseHeaders(); }
+        @Override public AuthValues activeAuth() { return SwaggerTab.this.activeAuth(); }
+        @Override public boolean hasActiveProfile() { return activeProfile() != null; }
+        @Override public boolean validateSelection(List<Endpoint> selected, String baseUrl) {
+            return SwaggerTab.this.validateSelection(selected, baseUrl);
         }
-        // Export the selection if the user has one, otherwise the whole spec.
-        List<Endpoint> selected = selectedEndpoints();
-        List<Endpoint> toExport = selected.isEmpty() ? currentSpec.endpoints() : selected;
-        String baseUrl = currentBaseUrl();
-
-        JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Export as OpenAPI");
-        String suggested = (currentSpec.title().isBlank() ? "api" : currentSpec.title())
-                .replaceAll("[^A-Za-z0-9._-]", "_");
-        chooser.setSelectedFile(new java.io.File(suggested + "-openapi.json"));
-        int result = chooser.showSaveDialog(api.userInterface().swingUtils().suiteFrame());
-        if (result != JFileChooser.APPROVE_OPTION) {
-            return;
-        }
-        var path = chooser.getSelectedFile().toPath();
-
-        // Snapshot the model before leaving the EDT so the worker touches no Swing state.
-        ApiSpec spec = currentSpec;
-        List<Endpoint> endpoints = withParamValues(toExport);
-        int count = endpoints.size();
-        worker.submit("export OpenAPI", () -> {
-            try {
-                OpenApiExporter.Export export = exporter.export(spec, baseUrl, endpoints);
-                Files.writeString(path, export.json());
-                int skipped = export.skippedDuplicates();
-                setStatus("Exported " + (count - skipped) + " endpoint(s) to " + path.getFileName()
-                        + (skipped == 0 ? "." : "; " + skipped + " left out because OpenAPI allows one operation "
-                        + "per method and path (e.g. SOAP operations sharing one address)."));
-            } catch (IOException ex) {
-                showError("Could not write OpenAPI file: " + ex.getMessage());
-            }
-        });
-    }
-
-    private enum TextExport {
-        CURL_POSIX("curl script", ".sh"), CURL_FISH("curl script", ".fish"), URLS("URL list", "-urls.txt"),
-        PATHS("path wordlist", "-paths.txt"), PARAMS("parameter-name wordlist", "-params.txt");
-
-        final String title;
-        final String suffix;
-
-        TextExport(String title, String suffix) {
-            this.title = title;
-            this.suffix = suffix;
-        }
-    }
-
-    /**
-     * Write a text export of the selection (or every endpoint). The model is
-     * snapshotted on the EDT; requests are built and the file written on the worker.
-     */
-    private void exportText(TextExport kind) {
-        if (currentSpec == null || currentSpec.endpoints().isEmpty()) {
-            showError("Load a spec first.");
-            return;
-        }
-        List<Endpoint> selected = selectedEndpoints();
-        List<Endpoint> endpoints = withParamValues(selected.isEmpty() ? currentSpec.endpoints() : selected);
-        String baseUrl = currentBaseUrl();
-        if (kind != TextExport.PARAMS && baseUrl.isEmpty()) {
-            showError("Select or enter a base URL first.");
-            return;
-        }
-        JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Export " + kind.title);
-        String suggested = (currentSpec.title().isBlank() ? "api" : currentSpec.title())
-                .replaceAll("[^A-Za-z0-9._-]", "_");
-        chooser.setSelectedFile(new java.io.File(suggested + kind.suffix));
-        if (chooser.showSaveDialog(api.userInterface().swingUtils().suiteFrame()) != JFileChooser.APPROVE_OPTION) {
-            return;
-        }
-        var path = chooser.getSelectedFile().toPath();
-        Map<String, String> headers = parseHeaders();
-        AuthValues auth = activeAuth();
-        boolean withAuth = activeProfile() != null || !headers.isEmpty();
-        worker.submit("export " + kind.title, () -> {
-            try {
-                List<RequestExports.Labeled> built = kind == TextExport.PARAMS ? List.of()
-                        : buildLabeled(endpoints, baseUrl, headers, auth);
-                List<io.github.r0xll.betterswagger.core.RequestBuilder.BuiltRequest> requests =
-                        built.stream().map(RequestExports.Labeled::request).toList();
-                String text = switch (kind) {
-                    case CURL_POSIX -> RequestExports.curlScript(built, RequestExports.Shell.POSIX);
-                    case CURL_FISH -> RequestExports.curlScript(built, RequestExports.Shell.FISH);
-                    case URLS -> RequestExports.urlList(requests);
-                    case PATHS -> RequestExports.pathWordlist(requests, baseUrl);
-                    case PARAMS -> RequestExports.parameterWordlist(endpoints);
-                };
-                Files.writeString(path, text);
-                long lines = text.lines().filter(l -> !l.isBlank() && !l.startsWith("#")).count();
-                boolean curl = kind == TextExport.CURL_POSIX || kind == TextExport.CURL_FISH;
-                setStatus("Exported " + (curl ? built.size() + " request(s)" : lines + " line(s)") + " to "
-                        + path.getFileName() + (curl && withAuth
-                        ? " (it contains the active auth profile / custom headers: treat it as a secret)." : "."));
-            } catch (IOException ex) {
-                showError("Could not write " + kind.title + ": " + ex.getMessage());
-            }
-        });
-    }
-
-    /** Copy the selected endpoints as curl commands to the clipboard. */
-    private void copyCurl(RequestExports.Shell shell) {
-        List<Endpoint> selected = selectedEndpoints();
-        String baseUrl = currentBaseUrl();
-        if (!validateSelection(selected, baseUrl)) {
-            return;
-        }
-        List<RequestExports.Labeled> built = buildLabeled(withParamValues(selected), baseUrl, parseHeaders(),
-                activeAuth());
-        String text = built.size() == 1 ? RequestExports.curl(built.get(0).request(), shell) + "\n"
-                : String.join("\n", built.stream().map(l -> "# " + l.label().replaceAll("[\\r\\n]", " ") + "\n"
-                + RequestExports.curl(l.request(), shell) + "\n").toList());
-        java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
-                .setContents(new java.awt.datatransfer.StringSelection(text), null);
-        setStatus("Copied " + built.size() + " curl command(s) to the clipboard.");
-    }
-
-    private List<RequestExports.Labeled> buildLabeled(List<Endpoint> endpoints, String baseUrl,
-                                                      Map<String, String> headers, AuthValues auth) {
-        io.github.r0xll.betterswagger.core.RequestBuilder builder = new io.github.r0xll.betterswagger.core.RequestBuilder();
-        List<RequestExports.Labeled> out = new ArrayList<>();
-        for (Endpoint ep : endpoints) {
-            try {
-                String label = ep.method() + " " + ep.path() + (ep.summary().isBlank() ? "" : "  " + ep.summary());
-                out.add(new RequestExports.Labeled(label, builder.build(ep, baseUrl, headers, auth)));
-            } catch (RuntimeException ex) {
-                api.logging().logToError("Failed to build request for " + ep.method() + " " + ep.path(), ex);
-            }
-        }
-        return out;
+        @Override public void status(String text) { setStatus(text); }
+        @Override public void error(String text) { showError(text); }
     }
 
     /** Repeater tab name: SOAP operations share one path, so they are named by operation. */

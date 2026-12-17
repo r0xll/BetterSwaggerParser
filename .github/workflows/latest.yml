@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # build provenance attestation (Sigstore)
+  attestations: write
 
 # If several pushes land together, only publish the newest; cancel superseded runs.
 concurrency:
@@ -34,6 +36,15 @@ jobs:
       - name: Build and test
         run: ./gradlew build --no-daemon --stacktrace
 
+      - name: SHA-256 checksums
+        working-directory: build/libs
+        run: for f in *.jar; do sha256sum "$f" > "$f.sha256"; done
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: build/libs/*.jar
+
       - name: Republish rolling latest prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,7 +53,7 @@ jobs:
           # Move the rolling tag/release to this commit: remove the old one
           # (if any), then recreate it at the current SHA with the fresh jar.
           gh release delete latest --cleanup-tag --yes || true
-          gh release create latest build/libs/*.jar \
+          gh release create latest build/libs/*.jar build/libs/*.jar.sha256 \
             --title "Latest (main)" \
             --notes "Rolling development build from ${GITHUB_SHA} (built $(date -u +%Y-%m-%dT%H:%M:%SZ)). For a stable versioned build, see the tagged releases." \
             --prerelease \
