@@ -20,6 +20,7 @@ public final class Endpoint {
     private final String requestBody;
     private final String requestContentType;
     private final String requestExampleRef;
+    private final boolean deprecated;
 
     public Endpoint(String method,
                     String path,
@@ -44,6 +45,12 @@ public final class Endpoint {
                     String requestBody,
                     String requestContentType,
                     String requestExampleRef) {
+        this(method, path, summary, parameters, security, requestBody, requestContentType, requestExampleRef, false);
+    }
+
+    private Endpoint(String method, String path, String summary, List<Param> parameters,
+                     List<SecurityRequirement> security, String requestBody, String requestContentType,
+                     String requestExampleRef, boolean deprecated) {
         this.method = method;
         this.path = path;
         this.summary = summary == null ? "" : summary;
@@ -52,6 +59,15 @@ public final class Endpoint {
         this.requestBody = requestBody;
         this.requestContentType = requestContentType;
         this.requestExampleRef = requestExampleRef;
+        this.deprecated = deprecated;
+    }
+
+    /** True when the document marks the operation deprecated (often still served, and less tested). */
+    public boolean deprecated() { return deprecated; }
+
+    public Endpoint withDeprecated(boolean value) {
+        return value == deprecated ? this : new Endpoint(method, path, summary, parameters, security, requestBody,
+                requestContentType, requestExampleRef, value);
     }
 
     public String method() { return method; }
@@ -76,7 +92,8 @@ public final class Endpoint {
 
     /** This endpoint with a different request body (e.g. a fetched example). */
     public Endpoint withRequestBody(String body, String contentType) {
-        return new Endpoint(method, path, summary, parameters, security, body, contentType, requestExampleRef);
+        return new Endpoint(method, path, summary, parameters, security, body, contentType, requestExampleRef,
+                deprecated);
     }
 
     /**
@@ -91,7 +108,7 @@ public final class Endpoint {
         String updated = BodyValues.apply(requestBody, requestContentType, values);
         return updated.equals(requestBody) ? this
                 : new Endpoint(method, path, summary, parameters, security, updated, requestContentType,
-                        requestExampleRef);
+                        requestExampleRef, deprecated);
     }
 
     /**
@@ -117,7 +134,7 @@ public final class Endpoint {
         }
         return changed
                 ? new Endpoint(method, path, summary, updated, security, requestBody, requestContentType,
-                        requestExampleRef)
+                        requestExampleRef, deprecated)
                 : this;
     }
 }

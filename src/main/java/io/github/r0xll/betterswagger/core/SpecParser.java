@@ -120,7 +120,8 @@ public final class SpecParser {
 
         List<SecurityRequirement> security = resolveSecurity(operation, root, schemes);
 
-        return new Endpoint(method, path, summary, params, security, body, contentType);
+        return new Endpoint(method, path, summary, params, security, body, contentType)
+                .withDeprecated(operation.path("deprecated").asBoolean(false));
     }
 
     private BodyResult extractOas3Body(JsonNode requestBody, ExampleGenerator examples) {
