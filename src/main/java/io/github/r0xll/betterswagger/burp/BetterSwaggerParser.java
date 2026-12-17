@@ -14,7 +14,7 @@ import burp.api.montoya.scanner.scancheck.ScanCheckType;
  */
 public final class BetterSwaggerParser implements BurpExtension {
 
-    private static final String NAME = "BetterSwaggerParser";
+    static final String NAME = "BetterSwaggerParser";
 
     @Override
     public void initialize(MontoyaApi api) {
@@ -30,6 +30,9 @@ public final class BetterSwaggerParser implements BurpExtension {
         // Context-menu import of a captured spec.
         api.userInterface().registerContextMenuItemsProvider(new SpecContextMenu(tab));
 
+        // Network options and auth profiles live in Burp's Settings dialog.
+        api.userInterface().registerSettingsPanel(tab.settingsPanel());
+
         // Register the unload handler before anything that might fail, so
         // background threads are always cleaned up on unload (BApp rule 4).
         api.extension().registerUnloadingHandler(new UnloadHandler(worker, () -> onEdt(tab::saveUiNow)));
@@ -40,11 +43,18 @@ public final class BetterSwaggerParser implements BurpExtension {
         // may be unavailable there; guard it so the rest of the extension (parsing,
         // Repeater/Intruder/Organizer/Site map, OpenAPI export) still loads and
         // works on any edition.
+        boolean scanner = SwaggerTab.scannerAvailable(api);
         try {
-            api.scanner().registerPassiveScanCheck(new SpecScanCheck(), ScanCheckType.PER_REQUEST);
-            api.scanner().registerPassiveScanCheck(new ResponseSchemaCheck(tab.loadedSpec()), ScanCheckType.PER_REQUEST);
+            if (scanner) {
+                api.scanner().registerPassiveScanCheck(new SpecScanCheck(), ScanCheckType.PER_REQUEST);
+                api.scanner().registerPassiveScanCheck(new ResponseSchemaCheck(tab.loadedSpec()),
+                        ScanCheckType.PER_REQUEST);
+            }
         } catch (RuntimeException e) {
-            api.logging().logToOutput(NAME + ": passive spec detection is unavailable "
+            scanner = false;
+        }
+        if (!scanner) {
+            api.logging().logToOutput(NAME + ": passive checks and active scanning are unavailable "
                     + "(Burp Scanner requires Burp Suite Professional). All other features "
                     + "remain available.");
         }
@@ -52,8 +62,8 @@ public final class BetterSwaggerParser implements BurpExtension {
         // Bring back what was saved in this project (document, values, profiles).
         tab.restore();
 
-        api.logging().logToOutput(NAME + " loaded. Parses Swagger 2.0 / OpenAPI 3.0 / 3.1 "
-                + "definitions into requests. External $refs are never fetched.");
+        api.logging().logToOutput(NAME + " loaded. Auth profiles and network options are under "
+                + "Settings > Extensions > " + NAME + ".");
     }
 
     /** Run on the Swing thread and wait (Swing state is only read there). */

@@ -3,6 +3,7 @@ package io.github.r0xll.betterswagger.burp;
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.ui.settings.SettingsPanel;
 import io.github.r0xll.betterswagger.core.ApiSpec;
 import io.github.r0xll.betterswagger.core.AuthProfile;
 import io.github.r0xll.betterswagger.core.AuthValues;
@@ -79,7 +80,11 @@ final class SwaggerTab {
     private final JTextArea pasteArea = new JTextArea(8, 40);
     private final JTextField urlField = new JTextField(30);
     private final javax.swing.JCheckBox bundleRefs = new javax.swing.JCheckBox("Fetch same-host external $refs");
-    private final JTextArea previewArea = new JTextArea();
+    /** Request preview: Burp's own read-only request editor, or a one-line note when there is no request. */
+    private final java.awt.CardLayout previewCards = new java.awt.CardLayout();
+    private final JPanel previewPanel = new JPanel(previewCards);
+    private final JLabel previewNote = new JLabel(" ", javax.swing.SwingConstants.CENTER);
+    private final burp.api.montoya.ui.editor.HttpRequestEditor previewEditor;
     private final JTextArea warningsArea = new JTextArea(4, 40);
     private final JLabel status = new JLabel("No spec loaded.");
 
@@ -103,12 +108,19 @@ final class SwaggerTab {
     private final CoveragePanel coverage;
     private final LoadedSpec loadedSpec = new LoadedSpec();
     private final TokenService tokens;
+    private final NetworkSettings network;
+    private final AuthProfilesPanel profilesPanel;
     /** True while a run re-enters after its tokens were refreshed (EDT only). */
     private boolean skipTokenCheck;
 
     // State kept in the Burp project file.
     private final ProjectState state;
     private final javax.swing.Timer saveTimer = new javax.swing.Timer(800, e -> saveUiNow());
+    /** Typing in the headers / values boxes rebuilds the preview once the user pauses, not per keystroke. */
+    private final javax.swing.Timer previewTimer = new javax.swing.Timer(250, e -> updatePreview());
+    /** Typing in the filter box re-filters once the user pauses. */
+    private final javax.swing.Timer filterTimer = new javax.swing.Timer(200, e -> applyFilter());
+    private String appliedFilter = "";
     private String pendingBaseUrl;
 
     SwaggerTab(MontoyaApi api, BackgroundWorker worker, RequestDispatcher dispatcher) {
@@ -119,9 +131,15 @@ final class SwaggerTab {
         this.sender = new BulkSender(api, worker);
         this.coverage = new CoveragePanel(api, worker, new CoverageHost());
         this.exports = new ExportActions(api, worker, new ExportHost());
-        this.tokens = new TokenService(api, this::applyTokenUpdate);
+        this.network = new NetworkSettings(api);
+        this.tokens = new TokenService(network, this::applyTokenUpdate);
+        this.profilesPanel = new AuthProfilesPanel(this::fetchToken, this::setAuthProfiles);
         this.state = new ProjectState(api);
+        this.previewEditor = api.userInterface().createHttpRequestEditor(
+                burp.api.montoya.ui.editor.EditorOptions.READ_ONLY);
         saveTimer.setRepeats(false);
+        previewTimer.setRepeats(false);
+        filterTimer.setRepeats(false);
         buildUi();
     }
 
@@ -159,15 +177,17 @@ final class SwaggerTab {
                 updatePreview();
             }
         });
-        previewArea.setEditable(false);
+        previewNote.putClientProperty("html.disable", Boolean.TRUE);
+        previewPanel.add(previewNote, "NOTE");
+        previewPanel.add(previewEditor.uiComponent(), "REQUEST");
         warningsArea.setEditable(false);
         headersArea.setToolTipText("One header per line, e.g.  Authorization: Bearer <token>");
         paramValuesArea.setToolTipText("One per line: petId=1337 applies to every parameter with that name; "
                 + "/users/{id} id=42 applies only to that path and wins over a plain line. Used in "
                 + "previews, sends and the OpenAPI export.");
         // Keep the preview in step with what would actually be sent.
-        paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(this::updatePreview));
-        headersArea.getDocument().addDocumentListener(new SimpleDocListener(this::updatePreview));
+        paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(previewTimer::restart));
+        headersArea.getDocument().addDocumentListener(new SimpleDocListener(previewTimer::restart));
         // Save edits to the project file, debounced.
         headersArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
         paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
@@ -237,7 +257,10 @@ final class SwaggerTab {
             saveProfiles();
         });
         baseUrlRow.add(authBox);
-        baseUrlRow.add(button("Profiles...", this::openAuthProfiles));
+        JButton profilesButton = button("Profiles...", this::openAuthProfiles);
+        profilesButton.setToolTipText("Auth profiles are edited under Settings > Extensions > "
+                + BetterSwaggerParser.NAME + ".");
+        baseUrlRow.add(profilesButton);
         baseUrlRow.add(button("Get token", this::refreshActiveToken));
         fetchExamplesButton.setToolTipText("WCF REST: fetch the service's example request bodies from its help "
                 + "pages, through Burp, from the base URL above.");
@@ -246,7 +269,7 @@ final class SwaggerTab {
         baseUrlRow.add(fetchExamplesButton);
         baseUrlRow.add(new JLabel("Filter:"));
         baseUrlRow.add(filterField);
-        filterField.getDocument().addDocumentListener(new SimpleDocListener(this::applyFilter));
+        filterField.getDocument().addDocumentListener(new SimpleDocListener(filterTimer::restart));
         config.add(baseUrlRow);
         JPanel headerPanel = new JPanel(new BorderLayout());
         headerPanel.add(new JLabel("Custom headers (applied to every request):"), BorderLayout.NORTH);
@@ -275,7 +298,7 @@ final class SwaggerTab {
     }
 
     private JComponent previewPanel() {
-        lowerTabs.addTab("Request preview", new JScrollPane(previewArea));
+        lowerTabs.addTab("Request preview", previewPanel);
         lowerTabs.addTab("Warnings", new JScrollPane(warningsArea));
         lowerTabs.addTab("Results", results.component());
         lowerTabs.addTab("Coverage", coverage.component());
@@ -288,7 +311,16 @@ final class SwaggerTab {
         panel.add(button("Send to Intruder", this::sendSelectedToIntruder));
         panel.add(button("Send to Organizer", this::sendSelectedToOrganizer));
         panel.add(button("Add to Site map", this::sendSelectedToSiteMap));
-        panel.add(button("Active scan (Pro)", this::sendSelectedToScanner));
+        JButton scan = button("Active scan", this::sendSelectedToScanner);
+        if (scannerAvailable(api)) {
+            scan.setToolTipText("Queue the selected requests for a Burp Scanner active audit.");
+        } else {
+            // Community Edition has no scanner: say so up front instead of failing on click.
+            scan.setEnabled(false);
+            scan.setToolTipText("Active scanning needs Burp Suite Professional. Use \"Add to Site map\" or "
+                    + "Export \u25B8 OpenAPI to scan from a Professional installation.");
+        }
+        panel.add(scan);
         JButton collect = button("Send & collect", this::sendAndCollect);
         collect.setToolTipText("Send the selected endpoints with the active auth profile and list the responses "
                 + "under Results (threads and delay are set there).");
@@ -355,16 +387,28 @@ final class SwaggerTab {
         worker.submit("fetch spec url", () -> {
             // BApp rule 5: fetch through Burp networking, not java.net.URL.
             HttpRequest request = HttpRequest.httpRequestFromUrl(url);
-            HttpRequestResponse rr = api.http().sendRequest(request);
-            if (!rr.hasResponse()) {
-                showError("No response fetching spec URL.");
+            HttpRequestResponse rr;
+            try {
+                rr = network.send(request);
+            } catch (RuntimeException ex) {
+                rr = null;
+            }
+            if (rr == null || !rr.hasResponse()) {
+                showError("No response fetching spec URL." + network.noResponseHint(url));
                 return;
             }
             parseBytes(rr.response().body().getBytes(), url, followRefs);
         });
     }
 
-    /** Import spec text from the context menu or paste tab (runs parse off-EDT). */
+    /** Import a captured body from the context menu: read and parsed on the worker, not the EDT. */
+    void importFromBytes(java.util.function.Supplier<byte[]> body, String sourceUrl) {
+        boolean followRefs = bundleRefs.isSelected();
+        setStatus("Importing the captured document...");
+        worker.submit("import captured document", () -> parseBytes(body.get(), sourceUrl, followRefs));
+    }
+
+    /** Import spec text from the paste tab (runs parse off-EDT). */
     void importFromText(String text, String sourceUrl) {
         if (text == null || text.isBlank()) {
             showError("No spec text to parse.");
@@ -401,8 +445,13 @@ final class SwaggerTab {
     /** Fetch one external $ref document through Burp (worker thread; same origin checked by RefBundler). */
     private byte[] fetchRefDocument(String url) {
         setStatus("Fetching external $ref " + url + " ...");
-        HttpRequestResponse rr = api.http().sendRequest(HttpRequest.httpRequestFromUrl(url));
-        if (!rr.hasResponse() || rr.response().statusCode() / 100 != 2) {
+        HttpRequestResponse rr;
+        try {
+            rr = network.send(HttpRequest.httpRequestFromUrl(url));
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        if (rr == null || !rr.hasResponse() || rr.response().statusCode() / 100 != 2) {
             return null;
         }
         return rr.response().body().getBytes();
@@ -445,7 +494,7 @@ final class SwaggerTab {
                 : String.join("\n", result.warnings()));
         setStatus(spec.title() + " — " + spec.endpoints().size() + " endpoint(s), "
                 + spec.version());
-        previewArea.setText("");
+        previewNote("");
         fetchExamplesButton.setVisible(spec.endpoints().stream().anyMatch(e -> e.requestExampleRef() != null));
         publishSpec();
     }
@@ -484,7 +533,7 @@ final class SwaggerTab {
                 }
                 attempts++;
                 try {
-                    HttpRequestResponse rr = api.http().sendRequest(
+                    HttpRequestResponse rr = network.send(
                             HttpRequest.httpRequestFromUrl(WcfHelpParser.exampleUrl(baseUrl, ep)));
                     if (!rr.hasResponse() || rr.response().statusCode() / 100 != 2) {
                         failed++;
@@ -523,23 +572,28 @@ final class SwaggerTab {
     private void updatePreview() {
         List<Endpoint> selected = selectedEndpoints();
         if (selected.size() != 1) {
-            previewArea.setText(selected.isEmpty()
-                    ? "" : "(" + selected.size() + " endpoints selected)");
+            previewNote(selected.isEmpty()
+                    ? "Select an endpoint to preview its request." : selected.size() + " endpoints selected.");
             return;
         }
         String baseUrl = currentBaseUrl();
         if (baseUrl.isEmpty()) {
-            previewArea.setText("Select or enter a base URL to preview the request.");
+            previewNote("Select or enter a base URL to preview the request.");
             return;
         }
         try {
             Endpoint endpoint = paramValues().applyTo(selected.get(0));
             HttpRequest request = dispatcher.toHttpRequest(endpoint, baseUrl, parseHeaders(), activeAuth());
-            previewArea.setText(request.toString());
-            previewArea.setCaretPosition(0);
+            previewEditor.setRequest(request);
+            previewCards.show(previewPanel, "REQUEST");
         } catch (RuntimeException ex) {
-            previewArea.setText("Could not build request: " + ex.getMessage());
+            previewNote("Could not build request: " + ex.getMessage());
         }
+    }
+
+    private void previewNote(String text) {
+        previewNote.setText(text == null || text.isEmpty() ? " " : text);
+        previewCards.show(previewPanel, "NOTE");
     }
 
     private List<Endpoint> selectedEndpoints() {
@@ -739,13 +793,27 @@ final class SwaggerTab {
         return profile.values();
     }
 
-    private void openAuthProfiles() {
-        new AuthProfilesDialog(api.userInterface().swingUtils().suiteFrame(), authProfiles,
-                this::fetchToken, this::setAuthProfiles).setVisible(true);
+    /** The extension's page in Burp's Settings dialog (network options and auth profiles). */
+    SettingsPanel settingsPanel() {
+        return new ExtensionSettingsPanel(network, profilesPanel);
     }
 
+    private void openAuthProfiles() {
+        JOptionPane.showMessageDialog(api.userInterface().swingUtils().suiteFrame(),
+                "Auth profiles are edited in Burp's Settings dialog:\n"
+                        + "Settings > Extensions > " + BetterSwaggerParser.NAME + ".\n\n"
+                        + "Changes there apply to this tab as you type.",
+                "Auth profiles", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /**
+     * Profiles edited in the settings panel (EDT). The active profile is kept by
+     * name, or by position when it was renamed or replaced in place.
+     */
     private void setAuthProfiles(List<AuthProfile> profiles) {
+        int activeIndex = authBox.getSelectedIndex();
         String active = activeProfile() == null ? null : activeProfile().name();
+        boolean sameCount = profiles.size() == authProfiles.size();
         authProfiles.clear();
         authProfiles.addAll(profiles);
         authBox.removeAllItems();
@@ -756,6 +824,9 @@ final class SwaggerTab {
             if (profiles.get(i).name().equals(active)) {
                 select = i + 1;
             }
+        }
+        if (select == 0 && active != null && sameCount && activeIndex > 0 && activeIndex <= profiles.size()) {
+            select = activeIndex;
         }
         authBox.setSelectedIndex(select);
         updatePreview();
@@ -771,7 +842,10 @@ final class SwaggerTab {
 
     /** Save base URL, headers and parameter values now (EDT). */
     void saveUiNow() {
+        profilesPanel.flush();
         saveTimer.stop();
+        previewTimer.stop();
+        filterTimer.stop();
         Object base = baseUrlBox.getEditor().getItem();
         state.saveUi(base == null ? "" : base.toString().trim(), headersArea.getText(), paramValuesArea.getText());
     }
@@ -812,6 +886,7 @@ final class SwaggerTab {
                             authBox.setSelectedIndex(i + 1);
                         }
                     }
+                    profilesPanel.showProfiles(List.copyOf(authProfiles));
                 }
                 if (saved.document() != null) {
                     pendingBaseUrl = saved.baseUrl();
@@ -870,7 +945,7 @@ final class SwaggerTab {
     private void tokenObtained(AuthProfile updated, java.util.function.Consumer<AuthProfile> onSuccess) {
         onSuccess.accept(updated);
         status.setText("Got an OAuth 2.0 token for \"" + updated.name() + "\". "
-                + AuthProfilesDialog.describeToken(updated));
+                + AuthProfilesPanel.describeToken(updated));
     }
 
     /** Authorization code + PKCE with a manual redirect paste (EDT; the exchange runs on the worker). */
@@ -914,9 +989,14 @@ final class SwaggerTab {
         return active != null ? active : api.userInterface().swingUtils().suiteFrame();
     }
 
+    /** Re-filter the table when the filter text really changed (debounced by {@link #filterTimer}). */
     private void applyFilter() {
-        String text = filterField.getText();
-        if (text == null || text.isEmpty()) {
+        String text = filterField.getText() == null ? "" : filterField.getText();
+        if (text.equals(appliedFilter)) {
+            return;
+        }
+        appliedFilter = text;
+        if (text.isEmpty()) {
             sorter.setRowFilter(null);
         } else {
             sorter.setRowFilter(RowFilter.regexFilter("(?i)" + Pattern.quote(text)));
@@ -980,6 +1060,15 @@ final class SwaggerTab {
                 showError("Active scanning requires Burp Suite Professional: " + ex.getMessage());
             }
         });
+    }
+
+    /** False on Community Edition, which has no Burp Scanner. */
+    static boolean scannerAvailable(MontoyaApi api) {
+        try {
+            return api.burpSuite().version().edition() != burp.api.montoya.core.BurpSuiteEdition.COMMUNITY_EDITION;
+        } catch (RuntimeException e) {
+            return true; // unknown: let the click report what Burp says
+        }
     }
 
     /** Above this many requests a bulk run asks for confirmation first. */
@@ -1152,6 +1241,7 @@ final class SwaggerTab {
                             updated.expiresAtMillis(), updated.refreshToken()));
                 }
             }
+            profilesPanel.showProfiles(List.copyOf(authProfiles));
             updatePreview();
             saveProfiles();
         });
@@ -1173,7 +1263,8 @@ final class SwaggerTab {
             return;
         }
         if (authProfiles.isEmpty()) {
-            showError("Add at least one auth profile first (Profiles...), e.g. an admin and a normal user.");
+            showError("Add at least one auth profile first (Settings > Extensions > " + BetterSwaggerParser.NAME
+                    + "), e.g. an admin and a normal user.");
             return;
         }
         MatrixDialog.Choice picked = MatrixDialog.ask(api.userInterface().swingUtils().suiteFrame(), authProfiles);

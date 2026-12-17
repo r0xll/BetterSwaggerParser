@@ -26,12 +26,10 @@ final class SpecScanCheck implements PassiveScanCheck {
 
     @Override
     public AuditResult doCheck(HttpRequestResponse requestResponse) {
-        if (requestResponse == null || !requestResponse.hasResponse()) {
-            return AuditResult.auditResult();
-        }
-        // Read only the already-retrieved response body; no network activity.
-        String body = requestResponse.response().bodyToString();
-        if (!SpecDetector.looksLikeSpec(body)) {
+        // Only the already-retrieved response, and of it only textual MIME types up to
+        // 25 MB, of which the first 64 KB are decoded: binary assets, style sheets and
+        // ordinary HTML pages are skipped without reading the body. No network activity.
+        if (SpecDetector.sniff(requestResponse) == null) {
             return AuditResult.auditResult();
         }
 
