@@ -89,7 +89,6 @@ public final class ResponseValidator {
     static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
     static final int MAX_ISSUES = 50;
     static final int MAX_VISITS = 20_000;
-    static final int MAX_ARRAY_ITEMS = 50;
     static final int MAX_DEPTH = 32;
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -203,11 +202,13 @@ public final class ResponseValidator {
                 }
                 walk(e.getValue(), childSchema, child, depth + 1);
             }
-        } else if (value.isArray()) {
+        } else if (value.isArray() && schema.get("items") != null) {
             JsonNode items = schema.get("items");
+            // Every item is checked (a key may appear only in item 300); the visit budget bounds
+            // the work and marks the report truncated if it runs out.
             int n = 0;
             for (JsonNode item : value) {
-                if (n >= MAX_ARRAY_ITEMS || truncated) {
+                if (truncated) {
                     break;
                 }
                 walk(item, items, path + "[" + n + "]", depth + 1);

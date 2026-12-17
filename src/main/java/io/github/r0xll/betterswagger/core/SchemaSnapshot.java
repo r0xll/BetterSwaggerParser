@@ -68,6 +68,15 @@ public final class SchemaSnapshot {
         return out;
     }
 
+    /** Merge another schema for an already-copied node (a property or items repeated across allOf members). */
+    private void mergeInto(ObjectNode out, JsonNode source, int depth) {
+        if (++nodes > MAX_NODES || depth > MAX_DEPTH) {
+            out.put(OPEN, true);
+            return;
+        }
+        merge(out, source, depth, 0);
+    }
+
     /** Merge {@code source} (resolved) into {@code out}; allOf members recurse at the same depth. */
     private void merge(ObjectNode out, JsonNode source, int depth, int allOfDepth) {
         JsonNode s = refs.resolve(source);
@@ -122,18 +131,29 @@ public final class SchemaSnapshot {
                     out.put(OPEN, true);
                     break;
                 }
-                if (e.getKey().length() <= MAX_TEXT && !props.has(e.getKey())) {
-                    props.set(e.getKey(), copy(e.getValue(), depth + 1));
+                if (e.getKey().length() <= MAX_TEXT) {
+                    JsonNode existing = props.get(e.getKey());
+                    if (existing instanceof ObjectNode known) {
+                        mergeInto(known, e.getValue(), depth + 1); // allOf members refine the same property
+                    } else {
+                        props.set(e.getKey(), copy(e.getValue(), depth + 1));
+                    }
                 }
             }
         }
         JsonNode additional = s.get("additionalProperties");
         if (additional != null && !(additional.isBoolean() && !additional.asBoolean())) {
             out.put(OPEN, true); // a map or "anything goes": extra keys are documented
+        } else if (additional != null && !out.has("properties")) {
+            out.putObject("properties"); // additionalProperties: false and no properties: no keys allowed
         }
         JsonNode items = s.get("items");
-        if (items != null && items.isObject() && !out.has("items")) {
-            out.set("items", copy(items, depth + 1));
+        if (items != null && items.isObject()) {
+            if (out.get("items") instanceof ObjectNode known) {
+                mergeInto(known, items, depth + 1);
+            } else {
+                out.set("items", copy(items, depth + 1));
+            }
         }
         JsonNode allOf = s.get("allOf");
         if (allOf != null && allOf.isArray()) {

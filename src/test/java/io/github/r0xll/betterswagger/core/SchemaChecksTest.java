@@ -246,6 +246,55 @@ class SchemaChecksTest {
     }
 
     @Test
+    void closedObjectsWithoutPropertiesFlagEveryKey() throws Exception {
+        JsonNode root = new SpecLoader().load("""
+                {"components":{"schemas":{"Empty":{"type":"object","additionalProperties":false}}}}""");
+        ObjectNode snap = SchemaSnapshot.of(root.at("/components/schemas/Empty"), new RefResolver(root, w -> { }));
+        ResponseValidator.Report r = ResponseValidator.validate(new ObjectMapper().readTree("{\"apiKey\":\"k\"}"), snap);
+        assertEquals(1, r.count(ResponseValidator.Kind.UNDOCUMENTED), r.toString());
+        assertTrue(r.exposure());
+        ObjectNode open = (ObjectNode) new ObjectMapper().readTree("{\"type\":\"object\"}");
+        assertTrue(ResponseValidator.validate(new ObjectMapper().readTree("{\"x\":1}"), open).isEmpty(),
+                "an object with no properties and no additionalProperties documents nothing");
+    }
+
+    @Test
+    void allOfMembersRefineTheSameProperty() {
+        JsonNode root = new SpecLoader().load("""
+                {"components":{"schemas":{"S":{"allOf":[
+                  {"type":"object","properties":{"role":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}}},
+                  {"properties":{"role":{"readOnly":true,"enum":["user","admin"]},
+                                 "tags":{"items":{"maxLength":8}}}}]}}}}""");
+        ObjectNode snap = SchemaSnapshot.of(root.at("/components/schemas/S"), new RefResolver(root, w -> { }));
+        JsonNode role = snap.at("/properties/role");
+        assertEquals("string", role.path("type").asText());
+        assertTrue(role.path("readOnly").asBoolean(), snap.toString());
+        assertEquals(2, role.path("enum").size());
+        assertEquals("string", snap.at("/properties/tags/items/type").asText());
+        assertEquals(8, snap.at("/properties/tags/items/maxLength").asInt(), snap.toString());
+    }
+
+    @Test
+    void laterArrayItemsAreChecked() throws Exception {
+        ObjectNode list = (ObjectNode) new ObjectMapper().readTree(
+                "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}}}");
+        StringBuilder body = new StringBuilder("[");
+        for (int i = 0; i < 300; i++) {
+            body.append(i == 0 ? "" : ",").append(i == 250 ? "{\"a\":\"x\",\"password\":\"p\"}" : "{\"a\":\"x\"}");
+        }
+        ResponseValidator.Report r = ResponseValidator.validate(new ObjectMapper().readTree(body + "]"), list);
+        assertEquals(List.of("$[250].password"), r.issues().stream().map(ResponseValidator.Issue::path).toList());
+        assertFalse(r.truncated());
+
+        StringBuilder huge = new StringBuilder("[");
+        for (int i = 0; i < ResponseValidator.MAX_VISITS + 10; i++) {
+            huge.append(i == 0 ? "" : ",").append("{\"a\":\"x\"}");
+        }
+        assertTrue(ResponseValidator.validate(new ObjectMapper().readTree(huge + "]"), list).truncated(),
+                "running out of budget is reported, not silent");
+    }
+
+    @Test
     void endpointCopiesKeepSchemas() {
         Endpoint post = find(endpoints(), "POST", "/users");
         Endpoint copy = post.withParamValues(Map.of("limit", "5")).withRequestBody("{}", "application/json")
