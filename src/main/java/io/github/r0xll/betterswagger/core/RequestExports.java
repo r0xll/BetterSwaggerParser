@@ -61,10 +61,14 @@ public final class RequestExports {
 
     /** The absolute URL of a built request (default ports left out). */
     public static String url(RequestBuilder.BuiltRequest r) {
-        String target = parts(r.raw).target();
+        return (r.secure ? "https" : "http") + "://" + authority(r) + parts(r.raw).target();
+    }
+
+    /** host[:port] as curl would put it in the Host header. */
+    private static String authority(RequestBuilder.BuiltRequest r) {
         boolean defaultPort = r.secure ? r.port == 443 : r.port == 80;
         String host = r.host.contains(":") && !r.host.startsWith("[") ? "[" + r.host + "]" : r.host;
-        return (r.secure ? "https" : "http") + "://" + host + (defaultPort ? "" : ":" + r.port) + target;
+        return host + (defaultPort ? "" : ":" + r.port);
     }
 
     // ---- curl ----------------------------------------------------------------------
@@ -79,10 +83,11 @@ public final class RequestExports {
             sb.append(" -X ").append(p.method()); // token characters only (RequestBuilder)
         }
         sb.append(" \\\n  ").append(quote(url(r), shell));
+        String derivedHost = authority(r);
         for (String[] h : p.headers()) {
             String lower = h[0].toLowerCase(Locale.ROOT);
-            if (lower.equals("host") || lower.equals("content-length")) {
-                continue; // curl derives both
+            if (lower.equals("content-length") || (lower.equals("host") && h[1].equalsIgnoreCase(derivedHost))) {
+                continue; // curl derives both; a custom Host (virtual-host testing) is kept
             }
             sb.append(" \\\n  -H ").append(quote(h[0] + (h[1].isEmpty() ? ";" : ": " + h[1]), shell));
         }

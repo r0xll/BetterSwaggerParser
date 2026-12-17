@@ -44,6 +44,21 @@ class RequestExportsTest {
     }
 
     @Test
+    void customHostIsKeptOnceAndDerivedHostLeftToCurl() {
+        RequestBuilder.BuiltRequest vhost = new RequestBuilder().build(GET, "https://10.0.0.5",
+                Map.of("host", "tenant.example"));
+        assertEquals(1, vhost.raw.split("\r\n").length - vhost.raw.replaceAll("(?im)^host:.*\r\n", "")
+                .split("\r\n").length, "one Host line: " + vhost.raw);
+        assertTrue(vhost.raw.contains("\r\nHost: tenant.example\r\n"), vhost.raw);
+        String c = RequestExports.curl(vhost, RequestExports.Shell.POSIX);
+        assertTrue(c.contains("'https://10.0.0.5/users/42?expand=roles'"), c);
+        assertTrue(c.contains("-H 'Host: tenant.example'"), c);
+
+        String plain = RequestExports.curl(build(GET, "http://10.0.0.5:8080"), RequestExports.Shell.POSIX);
+        assertFalse(plain.toLowerCase().contains("host:"), "the derived Host is curl's to set: " + plain);
+    }
+
+    @Test
     void curlFishQuoting() {
         String c = RequestExports.curl(build(POST, "https://api.example.com"), RequestExports.Shell.FISH);
         assertTrue(c.contains("-H 'X-Engagement: it\\'s \\\\ok'"), c);
