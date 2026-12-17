@@ -103,12 +103,19 @@ final class SwaggerTab {
     private final BulkSender sender;
     private final JTabbedPane lowerTabs = new JTabbedPane();
 
+    // State kept in the Burp project file.
+    private final ProjectState state;
+    private final javax.swing.Timer saveTimer = new javax.swing.Timer(800, e -> saveUiNow());
+    private String pendingBaseUrl;
+
     SwaggerTab(MontoyaApi api, BackgroundWorker worker, RequestDispatcher dispatcher) {
         this.api = api;
         this.worker = worker;
         this.dispatcher = dispatcher;
         this.results = new ResultsPanel(api, worker, dispatcher);
         this.sender = new BulkSender(api, worker);
+        this.state = new ProjectState(api);
+        saveTimer.setRepeats(false);
         buildUi();
     }
 
@@ -145,6 +152,10 @@ final class SwaggerTab {
         // Keep the preview in step with what would actually be sent.
         paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(this::updatePreview));
         headersArea.getDocument().addDocumentListener(new SimpleDocListener(this::updatePreview));
+        // Save edits to the project file, debounced.
+        headersArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
+        paramValuesArea.getDocument().addDocumentListener(new SimpleDocListener(saveTimer::restart));
+        baseUrlBox.addActionListener(e -> saveTimer.restart());
 
         JSplitPane centre = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
                 new JScrollPane(table),
@@ -199,7 +210,10 @@ final class SwaggerTab {
         baseUrlRow.add(baseUrlBox);
         baseUrlRow.add(new JLabel("Auth:"));
         authBox.setToolTipText("Auth profile applied to every request; it replaces the document's own auth.");
-        authBox.addActionListener(e -> updatePreview());
+        authBox.addActionListener(e -> {
+            updatePreview();
+            saveProfiles();
+        });
         baseUrlRow.add(authBox);
         baseUrlRow.add(button("Profiles...", this::openAuthProfiles));
         baseUrlRow.add(button("Get token", this::refreshActiveToken));
@@ -329,6 +343,7 @@ final class SwaggerTab {
             if (XmlSpecs.looksLikeXml(data)) {
                 lastCollection = null;
                 ParseResult result = XmlSpecs.parse(data, sourceUrl);
+                state.saveDocument(data, sourceUrl);
                 SwingUtilities.invokeLater(() -> applyParseResult(result));
                 return;
             }
@@ -345,6 +360,7 @@ final class SwaggerTab {
                 lastCollection = null;
                 result = new SpecParser().parse(root, sourceUrl);
             }
+            state.saveDocument(data, sourceUrl);
             SwingUtilities.invokeLater(() -> applyParseResult(result));
         } catch (SpecException ex) {
             showError("Failed to parse spec: " + ex.getMessage());
@@ -354,6 +370,7 @@ final class SwaggerTab {
     /** Use an environment's variables and re-parse the loaded collection with them (worker thread). */
     private void applyEnvironment(Map<String, String> variables, String name) {
         postmanEnvironment = Map.copyOf(variables);
+        state.saveEnvironment(postmanEnvironment, name);
         String label = variables.isEmpty() ? "No Postman environment"
                 : "Environment: " + name + " (" + variables.size() + " variables)";
         SwingUtilities.invokeLater(() -> environmentLabel.setText(label));
@@ -376,7 +393,10 @@ final class SwaggerTab {
         currentSpec = spec;
         tableModel.setEndpoints(spec.endpoints());
         baseUrlBox.setModel(new DefaultComboBoxModel<>(spec.baseUrls().toArray(new String[0])));
-        if (!spec.baseUrls().isEmpty()) {
+        if (pendingBaseUrl != null) {
+            baseUrlBox.setSelectedItem(pendingBaseUrl); // restored from the project
+            pendingBaseUrl = null;
+        } else if (!spec.baseUrls().isEmpty()) {
             baseUrlBox.setSelectedIndex(0);
         }
         warningsArea.setText(result.warnings().isEmpty()
@@ -696,6 +716,70 @@ final class SwaggerTab {
         }
         authBox.setSelectedIndex(select);
         updatePreview();
+        saveProfiles();
+    }
+
+    // ---- Project state -------------------------------------------------------
+
+    private void saveProfiles() {
+        AuthProfile active = activeProfile();
+        state.saveProfiles(List.copyOf(authProfiles), active == null ? null : active.name());
+    }
+
+    /** Save base URL, headers and parameter values now (EDT). */
+    void saveUiNow() {
+        saveTimer.stop();
+        Object base = baseUrlBox.getEditor().getItem();
+        state.saveUi(base == null ? "" : base.toString().trim(), headersArea.getText(), paramValuesArea.getText());
+    }
+
+    /**
+     * Restore what was saved in this project: text fields and auth profiles first,
+     * then the document, which is parsed again with the hardened parsers.
+     */
+    void restore() {
+        worker.submit("restore project state", () -> {
+            ProjectState.Snapshot saved = state.load();
+            if (saved == null) {
+                return;
+            }
+            if (!saved.environment().isEmpty()) {
+                postmanEnvironment = Map.copyOf(saved.environment());
+            }
+            SwingUtilities.invokeLater(() -> {
+                if (saved.headers() != null) {
+                    headersArea.setText(saved.headers());
+                }
+                if (saved.paramValues() != null) {
+                    paramValuesArea.setText(saved.paramValues());
+                }
+                if (!saved.environment().isEmpty()) {
+                    environmentLabel.setText("Environment: " + (saved.environmentName() == null ? ""
+                            : saved.environmentName()) + " (" + saved.environment().size() + " variables)");
+                }
+                if (!saved.profiles().isEmpty()) {
+                    String active = saved.activeProfile();
+                    authProfiles.clear();
+                    authProfiles.addAll(saved.profiles());
+                    authBox.removeAllItems();
+                    authBox.addItem("None");
+                    saved.profiles().forEach(p -> authBox.addItem(p.name()));
+                    for (int i = 0; i < saved.profiles().size(); i++) {
+                        if (saved.profiles().get(i).name().equals(active)) {
+                            authBox.setSelectedIndex(i + 1);
+                        }
+                    }
+                }
+                if (saved.document() != null) {
+                    pendingBaseUrl = saved.baseUrl();
+                    worker.submit("restore document", () -> parseBytes(saved.document(), saved.source()));
+                    setStatus("Restored the saved state from this project.");
+                } else if (saved.baseUrl() != null) {
+                    baseUrlBox.setSelectedItem(saved.baseUrl());
+                }
+                saveTimer.stop(); // the restored text is already saved
+            });
+        });
     }
 
     private void refreshActiveToken() {
@@ -710,6 +794,7 @@ final class SwaggerTab {
                     authProfiles.set(i, authProfiles.get(i).withToken(updated.accessToken(), updated.expiresAtMillis()));
                 }
             }
+            saveProfiles(); // keep the fresh token with the project
             updatePreview();
         });
     }
@@ -768,8 +853,26 @@ final class SwaggerTab {
         dispatchEach("Repeater", (req, ep) -> dispatcher.sendToRepeater(req, repeaterName(ep)));
     }
 
+    /** Intruder tabs with every parameter and body-field value marked as a payload position. */
     private void sendSelectedToIntruder() {
-        dispatchEach("Intruder", (req, ep) -> dispatcher.sendToIntruder(req));
+        List<Endpoint> selected = selectedEndpoints();
+        String baseUrl = currentBaseUrl();
+        if (!validateSelection(selected, baseUrl)) {
+            return;
+        }
+        Map<String, String> headers = parseHeaders();
+        AuthValues auth = activeAuth();
+        int sent = 0;
+        int positions = 0;
+        for (Endpoint ep : withParamValues(selected)) {
+            try {
+                positions += dispatcher.sendToIntruderWithPositions(ep, baseUrl, headers, auth, repeaterName(ep));
+                sent++;
+            } catch (RuntimeException ex) {
+                api.logging().logToError("Failed to send " + ep.method() + " " + ep.path() + " to Intruder", ex);
+            }
+        }
+        setStatus("Sent " + sent + " request(s) to Intruder with " + positions + " payload position(s).");
     }
 
     private void sendSelectedToOrganizer() {

@@ -2,8 +2,10 @@ package io.github.r0xll.betterswagger.burp;
 
 import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Range;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.intruder.HttpRequestTemplate;
 import burp.api.montoya.scanner.AuditConfiguration;
 import burp.api.montoya.scanner.BuiltInAuditConfiguration;
 import burp.api.montoya.scanner.audit.Audit;
@@ -44,6 +46,25 @@ final class RequestDispatcher {
 
     void sendToIntruder(HttpRequest request) {
         api.intruder().sendToIntruder(request);
+    }
+
+    /**
+     * Send to Intruder with every parameter and body-field value already marked as a
+     * payload position (auth and custom headers are left alone). Returns the number
+     * of positions; with none, Burp's own defaults apply.
+     */
+    int sendToIntruderWithPositions(Endpoint endpoint, String baseUrl, Map<String, String> headers,
+                                    AuthValues auth, String tabName) {
+        RequestBuilder.BuiltRequest built = builder.build(endpoint, baseUrl, headers, auth, true);
+        HttpService service = HttpService.httpService(built.host, built.port, built.secure);
+        ByteArray bytes = ByteArray.byteArray(built.raw.getBytes(StandardCharsets.UTF_8));
+        if (built.positions.isEmpty()) {
+            api.intruder().sendToIntruder(HttpRequest.httpRequest(service, bytes), tabName);
+            return 0;
+        }
+        List<Range> ranges = built.positions.stream().map(r -> Range.range(r[0], r[1])).toList();
+        api.intruder().sendToIntruder(service, HttpRequestTemplate.httpRequestTemplate(bytes, ranges), tabName);
+        return ranges.size();
     }
 
     void sendToOrganizer(HttpRequest request) {

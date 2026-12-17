@@ -32,7 +32,7 @@ public final class BetterSwaggerParser implements BurpExtension {
 
         // Register the unload handler before anything that might fail, so
         // background threads are always cleaned up on unload (BApp rule 4).
-        api.extension().registerUnloadingHandler(new UnloadHandler(worker));
+        api.extension().registerUnloadingHandler(new UnloadHandler(worker, () -> onEdt(tab::saveUiNow)));
 
         // Passive detection of exposed API definitions (issues no new requests).
         // Burp Scanner is not present in Community Edition, so this registration
@@ -47,7 +47,25 @@ public final class BetterSwaggerParser implements BurpExtension {
                     + "remain available.");
         }
 
+        // Bring back what was saved in this project (document, values, profiles).
+        tab.restore();
+
         api.logging().logToOutput(NAME + " loaded. Parses Swagger 2.0 / OpenAPI 3.0 / 3.1 "
                 + "definitions into requests. External $refs are never fetched.");
+    }
+
+    /** Run on the Swing thread and wait (Swing state is only read there). */
+    private static void onEdt(Runnable action) {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            action.run();
+            return;
+        }
+        try {
+            javax.swing.SwingUtilities.invokeAndWait(action);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw new IllegalStateException(e.getCause());
+        }
     }
 }
