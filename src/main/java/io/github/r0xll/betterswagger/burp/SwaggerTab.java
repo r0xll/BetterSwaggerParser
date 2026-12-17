@@ -104,6 +104,9 @@ final class SwaggerTab {
     private final JTabbedPane lowerTabs = new JTabbedPane();
     private final CoveragePanel coverage;
     private final LoadedSpec loadedSpec = new LoadedSpec();
+    private final TokenService tokens;
+    /** True while a run re-enters after its tokens were refreshed (EDT only). */
+    private boolean skipTokenCheck;
 
     // State kept in the Burp project file.
     private final ProjectState state;
@@ -117,6 +120,7 @@ final class SwaggerTab {
         this.results = new ResultsPanel(api, worker, dispatcher);
         this.sender = new BulkSender(api, worker);
         this.coverage = new CoveragePanel(api, worker, new CoverageHost());
+        this.tokens = new TokenService(api, this::applyTokenUpdate);
         this.state = new ProjectState(api);
         saveTimer.setRepeats(false);
         buildUi();
@@ -822,54 +826,87 @@ final class SwaggerTab {
             showError("Select an OAuth 2.0 auth profile first.");
             return;
         }
-        fetchToken(profile, updated -> {
-            for (int i = 0; i < authProfiles.size(); i++) {
-                if (authProfiles.get(i).name().equals(updated.name())) {
-                    authProfiles.set(i, authProfiles.get(i).withToken(updated.accessToken(), updated.expiresAtMillis()));
-                }
-            }
-            saveProfiles(); // keep the fresh token with the project
-            updatePreview();
-        });
+        fetchToken(profile, updated -> updatePreview()); // the list itself is updated by applyTokenUpdate
     }
 
     /**
-     * Request an OAuth 2.0 token through Burp's networking on the worker (BApp rules 3
-     * and 5) and hand the updated profile back on the EDT. The response is untrusted
-     * and parsed by {@link OAuth2Client}; the token itself is never logged.
+     * Get a token for {@code profile} and hand the updated profile back on the EDT.
+     * Client-credentials and password profiles (and any profile holding a refresh
+     * token) are served in the background through Burp's networking (BApp rules 3
+     * and 5); an authorization-code profile otherwise goes through the browser: the
+     * user opens the authorization URL (e.g. in Burp's browser), signs in and pastes
+     * the URL they were redirected to. Token responses are untrusted and parsed by
+     * {@link OAuth2Client}; tokens are never logged.
      */
     private void fetchToken(AuthProfile profile, java.util.function.Consumer<AuthProfile> onSuccess) {
-        String url = profile.tokenUrl();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!profile.tokenUrl().startsWith("http://") && !profile.tokenUrl().startsWith("https://")) {
             showError("The token URL must start with http:// or https://");
+            return;
+        }
+        if (profile.type() == AuthProfile.Type.OAUTH2_AUTH_CODE && profile.refreshToken().isEmpty()) {
+            authorizeInBrowser(profile, onSuccess);
             return;
         }
         setStatus("Requesting an OAuth 2.0 token for \"" + profile.name() + "\"...");
         worker.submit("fetch oauth token", () -> {
-            HttpRequest request = HttpRequest.httpRequestFromUrl(url).withMethod("POST");
-            for (Map.Entry<String, String> h : OAuth2Client.requestHeaders(profile).entrySet()) {
-                request = request.withHeader(h.getKey(), h.getValue());
-            }
-            request = request.withBody(OAuth2Client.requestBody(profile));
-            HttpRequestResponse rr = api.http().sendRequest(request);
-            if (!rr.hasResponse()) {
-                showError("No response from the token endpoint.");
-                return;
-            }
-            short httpStatus = rr.response().statusCode();
             try {
-                OAuth2Client.Token token = OAuth2Client.parseResponse(rr.response().bodyToString(),
-                        System.currentTimeMillis());
-                AuthProfile updated = profile.withToken(token.accessToken(), token.expiresAtMillis());
-                SwingUtilities.invokeLater(() -> {
-                    onSuccess.accept(updated);
-                    status.setText("Got an OAuth 2.0 token for \"" + profile.name() + "\". "
-                            + AuthProfilesDialog.describeToken(updated));
-                });
+                AuthProfile updated = tokens.refresh(profile);
+                SwingUtilities.invokeLater(() -> tokenObtained(updated, onSuccess));
             } catch (SpecException ex) {
-                showError("Token request failed (HTTP " + httpStatus + "): " + ex.getMessage());
+                if (profile.type() == AuthProfile.Type.OAUTH2_AUTH_CODE) {
+                    SwingUtilities.invokeLater(() -> authorizeInBrowser(profile, onSuccess));
+                } else {
+                    showError("Token request failed: " + ex.getMessage());
+                }
             }
         });
+    }
+
+    private void tokenObtained(AuthProfile updated, java.util.function.Consumer<AuthProfile> onSuccess) {
+        onSuccess.accept(updated);
+        status.setText("Got an OAuth 2.0 token for \"" + updated.name() + "\". "
+                + AuthProfilesDialog.describeToken(updated));
+    }
+
+    /** Authorization code + PKCE with a manual redirect paste (EDT; the exchange runs on the worker). */
+    private void authorizeInBrowser(AuthProfile profile, java.util.function.Consumer<AuthProfile> onSuccess) {
+        OAuth2Client.Pkce pkce = OAuth2Client.newPkce(RANDOM);
+        String url;
+        try {
+            url = OAuth2Client.authorizationUrl(profile, pkce);
+        } catch (SpecException ex) {
+            showError(ex.getMessage());
+            return;
+        }
+        String pasted = AuthorizeDialog.ask(dialogParent(), profile.name(), url);
+        if (pasted == null) {
+            setStatus("Sign-in cancelled.");
+            return;
+        }
+        String code;
+        try {
+            code = OAuth2Client.parseRedirect(pasted, pkce.state());
+        } catch (SpecException ex) {
+            showError(ex.getMessage());
+            return;
+        }
+        setStatus("Exchanging the authorization code for \"" + profile.name() + "\"...");
+        worker.submit("exchange authorization code", () -> {
+            try {
+                AuthProfile updated = tokens.exchangeCode(profile, code, pkce.verifier());
+                SwingUtilities.invokeLater(() -> tokenObtained(updated, onSuccess));
+            } catch (SpecException ex) {
+                showError("Code exchange failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
+    /** The focused Burp window (e.g. the auth profiles dialog), else Burp's main frame (BApp rule 8). */
+    private java.awt.Window dialogParent() {
+        java.awt.Window active = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+        return active != null ? active : api.userInterface().swingUtils().suiteFrame();
     }
 
     private void applyFilter() {
@@ -949,6 +986,9 @@ final class SwaggerTab {
             showError("A run is already in progress: stop it under Results first.");
             return;
         }
+        if (!tokensReady(activeProfileList(), this::sendAndCollect)) {
+            return;
+        }
         List<Endpoint> selected = selectedEndpoints();
         String baseUrl = currentBaseUrl();
         if (!validateSelection(selected, baseUrl)) {
@@ -961,6 +1001,9 @@ final class SwaggerTab {
     private void runNegativeTests() {
         if (results.running()) {
             showError("A run is already in progress: stop it under Results first.");
+            return;
+        }
+        if (!tokensReady(activeProfileList(), this::runNegativeTests)) {
             return;
         }
         List<Endpoint> selected = selectedEndpoints();
@@ -985,6 +1028,9 @@ final class SwaggerTab {
     private void runMassAssignment(boolean includeCommon) {
         if (results.running()) {
             showError("A run is already in progress: stop it under Results first.");
+            return;
+        }
+        if (!tokensReady(activeProfileList(), () -> runMassAssignment(includeCommon))) {
             return;
         }
         List<Endpoint> selected = selectedEndpoints();
@@ -1012,15 +1058,98 @@ final class SwaggerTab {
                 msg -> api.logging().logToError(msg));
     }
 
-    /** Start a run whose results go to the Responses table (EDT). */
+    /** Start a run whose results go to the Responses table; a 401 refreshes the active OAuth token (EDT). */
     private void startResponses(List<BulkSender.Job> jobs) {
         if (jobs.isEmpty() || !confirmRun(jobs.size())) {
             return;
         }
+        AuthProfile profile = activeProfile();
         lowerTabs.setSelectedComponent(results.component());
         BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
-                results::acceptResponse, results::finished);
+                results::acceptResponse, results::finished, reauth(job -> profile));
         results.beginResponses(run);
+    }
+
+    private List<AuthProfile> activeProfileList() {
+        AuthProfile p = activeProfile();
+        return p == null ? List.of() : List.of(p);
+    }
+
+    /**
+     * True when the given profiles have usable OAuth 2.0 tokens. Otherwise refreshes
+     * the stale ones in the background (refresh token, or the client-credentials /
+     * password grant) and runs {@code again} on the EDT once they are fresh, or
+     * reports why it could not (EDT).
+     */
+    private boolean tokensReady(List<AuthProfile> profiles, Runnable again) {
+        if (skipTokenCheck) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        List<AuthProfile> stale = profiles.stream().filter(p -> p != null && p.needsToken(now)).toList();
+        if (stale.isEmpty()) {
+            return true;
+        }
+        List<String> manual = stale.stream().filter(p -> !p.canRefreshSilently()).map(AuthProfile::name).toList();
+        if (!manual.isEmpty()) {
+            showError("Sign in first (Get token) for: " + String.join(", ", manual) + ".");
+            return false;
+        }
+        setStatus("Refreshing OAuth 2.0 token(s) for: "
+                + String.join(", ", stale.stream().map(AuthProfile::name).toList()) + "...");
+        worker.submit("refresh oauth tokens", () -> {
+            List<String> failed = new ArrayList<>();
+            for (AuthProfile p : stale) {
+                try {
+                    tokens.refresh(p);
+                } catch (SpecException e) {
+                    failed.add(p.name() + ": " + e.getMessage());
+                }
+            }
+            SwingUtilities.invokeLater(() -> { // queued after the token updates themselves
+                if (!failed.isEmpty()) {
+                    showError("Could not get a token for " + String.join("; ", failed));
+                    return;
+                }
+                skipTokenCheck = true;
+                try {
+                    again.run();
+                } finally {
+                    skipTokenCheck = false;
+                }
+            });
+        });
+        return false;
+    }
+
+    /** Retry a 401 once with a refreshed token of the job's OAuth 2.0 profile (pool threads). */
+    private BulkSender.Reauth reauth(java.util.function.Function<BulkSender.Job, AuthProfile> profileOf) {
+        return (job, sent) -> {
+            AuthProfile p = profileOf.apply(job);
+            if (p == null || !p.type().isOAuth2()) {
+                return null;
+            }
+            String header = sent.headerValue("Authorization");
+            String stale = header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)
+                    ? header.substring(7).trim() : "";
+            AuthProfile fresh = tokens.refreshAfter401(p, stale);
+            return fresh == null || fresh.accessToken().isEmpty() ? null
+                    : sent.withHeader("Authorization", "Bearer " + fresh.accessToken());
+        };
+    }
+
+    /** A token obtained in the background: store it in the matching profile (any thread). */
+    private void applyTokenUpdate(AuthProfile updated) {
+        SwingUtilities.invokeLater(() -> {
+            for (int i = 0; i < authProfiles.size(); i++) {
+                if (authProfiles.get(i).name().equals(updated.name())) {
+                    authProfiles.set(i, authProfiles.get(i).withTokens(updated.accessToken(),
+                            updated.expiresAtMillis(), updated.refreshToken()));
+                }
+            }
+            updatePreview();
+            saveProfiles();
+        });
     }
 
     /**
@@ -1042,14 +1171,16 @@ final class SwaggerTab {
             showError("Add at least one auth profile first (Profiles...), e.g. an admin and a normal user.");
             return;
         }
-        MatrixDialog.Choice choice = MatrixDialog.ask(api.userInterface().swingUtils().suiteFrame(), authProfiles);
-        if (choice == null) {
-            return;
+        MatrixDialog.Choice picked = MatrixDialog.ask(api.userInterface().swingUtils().suiteFrame(), authProfiles);
+        if (picked != null) {
+            startMatrix(picked, selected, baseUrl);
         }
-        List<String> stale = choice.profiles().stream()
-                .filter(p -> p.needsToken(System.currentTimeMillis())).map(AuthProfile::name).toList();
-        if (!stale.isEmpty()) {
-            showError("Get an OAuth 2.0 token first for: " + String.join(", ", stale) + ".");
+    }
+
+    /** The matrix run itself; re-entered once stale OAuth tokens are refreshed (EDT). */
+    private void startMatrix(MatrixDialog.Choice picked, List<Endpoint> selected, String baseUrl) {
+        MatrixDialog.Choice choice = withCurrentTokens(picked);
+        if (!tokensReady(choice.profiles(), () -> startMatrix(picked, selected, baseUrl))) {
             return;
         }
         List<String> columns = new ArrayList<>();
@@ -1086,9 +1217,19 @@ final class SwaggerTab {
             return;
         }
         lowerTabs.setSelectedComponent(results.component());
+        List<AuthProfile> byColumn = choice.profiles();
         BulkSender.Run run = sender.start(jobs, results.threads(), results.delayMillis(),
-                results::acceptMatrix, results::finished);
+                results::acceptMatrix, results::finished,
+                reauth(job -> job.column() >= 0 && job.column() < byColumn.size() ? byColumn.get(job.column()) : null));
         results.beginMatrix(run, endpoints, columns, baseline, anonymous);
+    }
+
+    /** The choice with each profile replaced by its current version (tokens may have been refreshed). */
+    private MatrixDialog.Choice withCurrentTokens(MatrixDialog.Choice c) {
+        java.util.function.UnaryOperator<AuthProfile> current = p -> authProfiles.stream()
+                .filter(q -> q.name().equals(p.name())).findFirst().orElse(p);
+        return new MatrixDialog.Choice(c.profiles().stream().map(current).toList(), current.apply(c.baseline()),
+                c.includeNoAuth(), c.stripCredentialHeaders());
     }
 
     /** Callbacks from the Coverage tab (EDT). */
@@ -1152,6 +1293,9 @@ final class SwaggerTab {
         public void sendProbes(List<io.github.r0xll.betterswagger.core.Coverage.Probe> probes) {
             if (results.running()) {
                 showError("A run is already in progress: stop it under Results first.");
+                return;
+            }
+            if (!tokensReady(activeProfileList(), () -> sendProbes(probes))) {
                 return;
             }
             Map<String, String> headers = parseHeaders();

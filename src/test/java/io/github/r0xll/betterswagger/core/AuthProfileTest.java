@@ -91,9 +91,9 @@ class AuthProfileTest {
         AuthProfile oauth = AuthProfile.of("o", AuthProfile.Type.OAUTH2_CLIENT_CREDENTIALS);
         assertTrue(oauth.values().isEmpty());
         assertTrue(oauth.needsToken(1000));
-        AuthProfile fresh = oauth.withToken("tok", 10_000);
+        AuthProfile fresh = oauth.withToken("tok", 100_000);
         assertFalse(fresh.needsToken(5_000));
-        assertTrue(fresh.needsToken(10_000), "expired");
+        assertTrue(fresh.needsToken(100_000), "expired");
         assertEquals("Bearer tok", fresh.values().headers().get("Authorization"));
         assertFalse(oauth.withToken("tok", 0).needsToken(Long.MAX_VALUE), "no lifetime: never expires");
     }

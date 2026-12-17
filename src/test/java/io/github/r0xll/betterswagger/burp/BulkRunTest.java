@@ -193,4 +193,30 @@ class BulkRunTest {
         assertFalse(panel[0].running());
         worker.shutdown();
     }
+
+    @Test
+    void fourOhOneIsRetriedOnceWithTheReauthRequest() throws Exception {
+        HttpRequest stale = Stubs.request("https://t/a#old");
+        HttpRequest fresh = Stubs.request("https://t/a#new");
+        HttpRequest denied = Stubs.request("https://t/b#old");
+        MontoyaApi api = Stubs.api(req -> Stubs.exchange(req, req == fresh ? 200 : 401, 1), Stubs.errors());
+        BackgroundWorker worker = new BackgroundWorker(api);
+        List<BulkSender.Job> jobs = List.of(new BulkSender.Job(ep("/a"), "svc", -1, -1, stale),
+                new BulkSender.Job(ep("/b"), "svc", -1, -1, denied));
+        List<BulkSender.Result> results = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicInteger asked = new AtomicInteger();
+        new BulkSender(api, worker).start(jobs, 1, 0, (src, r) -> results.add(r), r -> done.countDown(),
+                (job, sent) -> {
+                    asked.incrementAndGet();
+                    return sent == stale ? fresh : null;
+                });
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        assertEquals(2, asked.get());
+        assertEquals(200, results.get(0).status());
+        assertEquals("401, token refreshed, retried", results.get(0).note());
+        assertEquals(401, results.get(1).status(), "no retry offered: the 401 stands");
+        assertEquals("", results.get(1).note());
+        worker.shutdown();
+    }
 }

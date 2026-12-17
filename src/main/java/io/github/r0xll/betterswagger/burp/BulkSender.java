@@ -45,6 +45,14 @@ final class BulkSender {
         }
     }
 
+    /**
+     * Called on the sending thread when a request got a 401: returns the request to
+     * send once more (typically with a refreshed token), or null to keep the 401.
+     */
+    interface Reauth {
+        HttpRequest retry(Job job, HttpRequest sent);
+    }
+
     /** A running batch. */
     static final class Run {
         private final AtomicBoolean cancelled = new AtomicBoolean();
@@ -91,6 +99,12 @@ final class BulkSender {
      */
     Run start(List<Job> jobs, int threads, long delayMillis, BiConsumer<Run, Result> onResult,
             Consumer<Run> onFinished) {
+        return start(jobs, threads, delayMillis, onResult, onFinished, null);
+    }
+
+    /** As above; with {@code reauth}, a 401 is retried once with the request it returns. */
+    Run start(List<Job> jobs, int threads, long delayMillis, BiConsumer<Run, Result> onResult,
+            Consumer<Run> onFinished, Reauth reauth) {
         int poolSize = Math.max(1, Math.min(threads, Math.max(1, jobs.size())));
         ExecutorService pool = worker.newPool("send", poolSize);
         Run run = new Run(pool, jobs.size());
@@ -110,7 +124,7 @@ final class BulkSender {
                         if (run.cancelled()) {
                             break;
                         }
-                        Result result = send(jobs.get(i), logged);
+                        Result result = send(jobs.get(i), logged, reauth);
                         run.done.incrementAndGet();
                         onResult.accept(run, result);
                     }
@@ -146,18 +160,35 @@ final class BulkSender {
         }
     }
 
-    private Result send(Job job, AtomicInteger logged) {
+    private Result send(Job job, AtomicInteger logged, Reauth reauth) {
         long start = System.nanoTime();
         try {
             HttpRequestResponse exchange = api.http().sendRequest(job.request());
+            String retried = "";
+            if (reauth != null && exchange != null && exchange.hasResponse() && exchange.response().statusCode() == 401) {
+                HttpRequest again = null;
+                try {
+                    again = reauth.retry(job, job.request());
+                } catch (RuntimeException e) {
+                    worker.logError("Token refresh after 401 failed", e);
+                }
+                if (again != null) {
+                    exchange = api.http().sendRequest(again);
+                    retried = "401, token refreshed, retried";
+                }
+            }
             long millis = (System.nanoTime() - start) / 1_000_000;
             if (exchange == null || !exchange.hasResponse()) {
                 return new Result(job, exchange == null ? null : exchange.copyToTempFile(), -1, 0, millis,
                         "no response");
             }
             HttpRequestResponse stored = exchange.copyToTempFile();
+            String note = note(job, stored);
+            if (!retried.isEmpty()) {
+                note = note.isEmpty() ? retried : retried + "; " + note;
+            }
             return new Result(job, stored, stored.response().statusCode(), stored.response().body().length(),
-                    millis, null, note(job, stored));
+                    millis, null, note);
         } catch (RuntimeException e) {
             if (logged.incrementAndGet() <= MAX_LOGGED_ERRORS) {
                 worker.logError("Request failed: " + job.endpoint().method() + " " + job.endpoint().path(), e);

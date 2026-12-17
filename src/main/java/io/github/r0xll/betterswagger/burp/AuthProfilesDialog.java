@@ -62,6 +62,8 @@ final class AuthProfilesDialog extends JDialog {
     private final JTextField oauthUser = new JTextField(24);
     private final JPasswordField oauthPass = new JPasswordField(24);
     private final JLabel tokenStatus = new JLabel(" ");
+    private final JTextField authorizeUrl = new JTextField(32);
+    private final JTextField redirectUri = new JTextField(32);
 
     AuthProfilesDialog(Frame owner, List<AuthProfile> profiles,
                        BiConsumer<AuthProfile, Consumer<AuthProfile>> tokenFetcher,
@@ -93,10 +95,15 @@ final class AuthProfilesDialog extends JDialog {
         cardPanel.add(form(new String[]{"Token"}, tokenField), "BEARER");
         cardPanel.add(form(new String[]{"Username", "Password"}, basicUser, basicPass), "BASIC");
         cardPanel.add(form(new String[]{"Name", "Send in", "Value"}, keyName, keyLocation, keyValue), "API_KEY");
+        authorizeUrl.setToolTipText("Authorization endpoint, e.g. https://idp.example.com/oauth2/authorize "
+                + "(authorization code grant only).");
+        redirectUri.setToolTipText("The redirect URI registered for the client; after signing in, copy the URL "
+                + "the browser lands on (it may not load) and paste it when asked.");
         JPanel oauth = form(new String[]{"Token URL", "Client ID", "Client secret", "Scope", "",
-                "Username (password grant)", "Password (password grant)", ""},
+                "Username (password grant)", "Password (password grant)",
+                "Authorization URL (code grant)", "Redirect URI (code grant)", ""},
                 tokenUrl, clientId, clientSecret, scope, clientAuthInHeader, oauthUser, oauthPass,
-                button("Get token", this::getToken));
+                authorizeUrl, redirectUri, button("Get token", this::getToken));
         JPanel oauthWithStatus = new JPanel(new BorderLayout());
         oauthWithStatus.add(oauth, BorderLayout.NORTH);
         oauthWithStatus.add(tokenStatus, BorderLayout.CENTER);
@@ -167,7 +174,8 @@ final class AuthProfilesDialog extends JDialog {
                 keyName.getText().trim(), (AuthProfile.KeyLocation) keyLocation.getSelectedItem(), keyValue.getText(),
                 tokenUrl.getText().trim(), clientId.getText().trim(), new String(clientSecret.getPassword()),
                 scope.getText().trim(), clientAuthInHeader.isSelected(),
-                old.accessToken(), old.expiresAtMillis());
+                old.accessToken(), old.expiresAtMillis(), old.refreshToken(),
+                authorizeUrl.getText().trim(), redirectUri.getText().trim());
         working.set(editing, updated);
         names.set(editing, updated.name());
     }
@@ -196,6 +204,8 @@ final class AuthProfilesDialog extends JDialog {
         clientSecret.setText(p.clientSecret());
         scope.setText(p.scope());
         clientAuthInHeader.setSelected(p.clientAuthInHeader());
+        authorizeUrl.setText(p.authorizeUrl());
+        redirectUri.setText(p.redirectUri());
         tokenStatus.setText(describeToken(p));
         showCard();
     }
@@ -213,7 +223,8 @@ final class AuthProfilesDialog extends JDialog {
         tokenStatus.setText("Requesting a token...");
         tokenFetcher.accept(p, updated -> {
             if (index < working.size() && working.get(index).name().equals(updated.name())) {
-                working.set(index, working.get(index).withToken(updated.accessToken(), updated.expiresAtMillis()));
+                working.set(index, working.get(index).withTokens(updated.accessToken(), updated.expiresAtMillis(),
+                        updated.refreshToken()));
                 if (editing == index) {
                     tokenStatus.setText(describeToken(working.get(index)));
                 }
@@ -229,19 +240,24 @@ final class AuthProfilesDialog extends JDialog {
             return "No token yet: click Get token.";
         }
         String shown = p.accessToken().length() > 16 ? p.accessToken().substring(0, 16) + "..." : p.accessToken();
+        String refresh = p.refreshToken().isEmpty() ? "" : ", refresh token held";
         if (p.expiresAtMillis() <= 0) {
-            return "Token " + shown + " (no expiry given)";
+            return "Token " + shown + " (no expiry given" + refresh + ")";
         }
         long seconds = (p.expiresAtMillis() - System.currentTimeMillis()) / 1000;
-        return seconds > 0 ? "Token " + shown + " (expires in " + seconds + " s)" : "Token " + shown + " (expired)";
+        return seconds > 0 ? "Token " + shown + " (expires in " + seconds + " s" + refresh + ")"
+                : "Token " + shown + " (expired" + refresh + ")";
     }
 
     private void showCard() {
         AuthProfile.Type type = (AuthProfile.Type) typeBox.getSelectedItem();
         String card = type == null ? "NONE" : type.isOAuth2() ? "OAUTH2" : type.name();
         boolean password = type == AuthProfile.Type.OAUTH2_PASSWORD;
+        boolean code = type == AuthProfile.Type.OAUTH2_AUTH_CODE;
         oauthUser.setEnabled(password);
         oauthPass.setEnabled(password);
+        authorizeUrl.setEnabled(code);
+        redirectUri.setEnabled(code);
         cards.show(cardPanel, card);
     }
 

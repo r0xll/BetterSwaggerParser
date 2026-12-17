@@ -8,8 +8,9 @@ import java.util.Map;
 /**
  * A named set of credentials applied to every request: a bearer token or JWT,
  * Basic credentials, an API key in a header, query parameter or cookie, or an
- * OAuth 2.0 token obtained with the client-credentials or password grant.
- * Immutable; an OAuth 2.0 token is attached with {@link #withToken}.
+ * OAuth 2.0 token obtained with the client-credentials, password or
+ * authorization-code (PKCE) grant. Immutable; tokens are attached with
+ * {@link #withToken} / {@link #withTokens}.
  */
 public record AuthProfile(String name, Type type,
                           String token,
@@ -17,11 +18,16 @@ public record AuthProfile(String name, Type type,
                           String keyName, KeyLocation keyLocation, String keyValue,
                           String tokenUrl, String clientId, String clientSecret, String scope,
                           boolean clientAuthInHeader,
-                          String accessToken, long expiresAtMillis) {
+                          String accessToken, long expiresAtMillis,
+                          String refreshToken, String authorizeUrl, String redirectUri) {
+
+    /** Refresh this long before the stated expiry, so a token does not lapse mid-request. */
+    public static final long EXPIRY_SKEW_MILLIS = 30_000;
 
     public enum Type {
         NONE("None"), BEARER("Bearer token / JWT"), BASIC("Basic"), API_KEY("API key"),
-        OAUTH2_CLIENT_CREDENTIALS("OAuth 2.0 client credentials"), OAUTH2_PASSWORD("OAuth 2.0 password");
+        OAUTH2_CLIENT_CREDENTIALS("OAuth 2.0 client credentials"), OAUTH2_PASSWORD("OAuth 2.0 password"),
+        OAUTH2_AUTH_CODE("OAuth 2.0 authorization code + PKCE");
 
         private final String label;
 
@@ -35,7 +41,7 @@ public record AuthProfile(String name, Type type,
         }
 
         public boolean isOAuth2() {
-            return this == OAUTH2_CLIENT_CREDENTIALS || this == OAUTH2_PASSWORD;
+            return this == OAUTH2_CLIENT_CREDENTIALS || this == OAUTH2_PASSWORD || this == OAUTH2_AUTH_CODE;
         }
     }
 
@@ -55,20 +61,56 @@ public record AuthProfile(String name, Type type,
         clientSecret = nullToEmpty(clientSecret);
         scope = nullToEmpty(scope);
         accessToken = nullToEmpty(accessToken);
+        refreshToken = nullToEmpty(refreshToken);
+        authorizeUrl = nullToEmpty(authorizeUrl);
+        redirectUri = nullToEmpty(redirectUri);
+    }
+
+    /** Profiles without refresh token or authorization-code settings. */
+    public AuthProfile(String name, Type type, String token, String username, String password, String keyName,
+                       KeyLocation keyLocation, String keyValue, String tokenUrl, String clientId,
+                       String clientSecret, String scope, boolean clientAuthInHeader, String accessToken,
+                       long expiresAtMillis) {
+        this(name, type, token, username, password, keyName, keyLocation, keyValue, tokenUrl, clientId,
+                clientSecret, scope, clientAuthInHeader, accessToken, expiresAtMillis, "", "", "");
     }
 
     public static AuthProfile of(String name, Type type) {
         return new AuthProfile(name, type, "", "", "", "", KeyLocation.HEADER, "", "", "", "", "", false, "", 0);
     }
 
+    /** The same profile with a new access token (the refresh token is kept). */
     public AuthProfile withToken(String newToken, long newExpiresAtMillis) {
-        return new AuthProfile(name, type, token, username, password, keyName, keyLocation, keyValue,
-                tokenUrl, clientId, clientSecret, scope, clientAuthInHeader, newToken, newExpiresAtMillis);
+        return withTokens(newToken, newExpiresAtMillis, refreshToken);
     }
 
-    /** True for an OAuth 2.0 profile whose token is missing or past its expiry. */
+    /** The same profile with a new access token and refresh token (empty keeps none). */
+    public AuthProfile withTokens(String newToken, long newExpiresAtMillis, String newRefreshToken) {
+        return new AuthProfile(name, type, token, username, password, keyName, keyLocation, keyValue,
+                tokenUrl, clientId, clientSecret, scope, clientAuthInHeader, newToken, newExpiresAtMillis,
+                newRefreshToken, authorizeUrl, redirectUri);
+    }
+
+    /** The same profile with authorization-code settings. */
+    public AuthProfile withAuthorization(String newAuthorizeUrl, String newRedirectUri) {
+        return new AuthProfile(name, type, token, username, password, keyName, keyLocation, keyValue,
+                tokenUrl, clientId, clientSecret, scope, clientAuthInHeader, accessToken, expiresAtMillis,
+                refreshToken, newAuthorizeUrl, newRedirectUri);
+    }
+
+    /** True for an OAuth 2.0 profile whose token is missing, expired or about to expire. */
     public boolean needsToken(long nowMillis) {
-        return type.isOAuth2() && (accessToken.isEmpty() || (expiresAtMillis > 0 && nowMillis >= expiresAtMillis));
+        return type.isOAuth2() && (accessToken.isEmpty()
+                || (expiresAtMillis > 0 && nowMillis >= expiresAtMillis - EXPIRY_SKEW_MILLIS));
+    }
+
+    /**
+     * True when a new token can be obtained without the user: with a refresh token,
+     * or by the client-credentials / password grant. An authorization-code profile
+     * without a refresh token needs the browser again.
+     */
+    public boolean canRefreshSilently() {
+        return type.isOAuth2() && (!refreshToken.isEmpty() || type != Type.OAUTH2_AUTH_CODE);
     }
 
     /** The headers / query / cookies this profile adds to a request. */
@@ -88,7 +130,7 @@ public record AuthProfile(String name, Type type,
                     case COOKIE -> new AuthValues(Map.of(), Map.of(), Map.of(keyName, keyValue));
                 };
             }
-            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_PASSWORD -> accessToken.isEmpty()
+            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_PASSWORD, OAUTH2_AUTH_CODE -> accessToken.isEmpty()
                     ? AuthValues.NONE : AuthValues.header("Authorization", bearer(accessToken));
         };
     }
