@@ -78,6 +78,27 @@ class RequestCollectionsTest {
     }
 
     @Test
+    void repeatsMergeTheirQueryParameters() {
+        String har = """
+                {"log":{"version":"1.2","creator":{"name":"Burp"},"entries":[
+                 {"request":{"method":"GET","url":"https://api.example.com/users?role=admin"}},
+                 {"request":{"method":"GET","url":"https://api.example.com/users?limit=10&role=user"}},
+                 {"request":{"method":"GET","url":"https://api.example.com/users/7?fields=email"}},
+                 {"request":{"method":"GET","url":"https://api.example.com/users/9?debug=1"}}
+                ]}}""";
+        ApiSpec spec = route(har, null).result().spec();
+        assertEquals(2, spec.endpoints().size());
+        Endpoint list = find(spec, "GET", "/users");
+        assertEquals("admin", param(list, "role").exampleValue(), "the first value seen is kept");
+        assertEquals("10", param(list, "limit").exampleValue());
+        assertEquals(1, list.parameters().stream().filter(p -> p.name().equals("role")).count());
+        Endpoint one = find(spec, "GET", "/users/{id}");
+        assertEquals("7", param(one, "id").exampleValue());
+        assertEquals("email", param(one, "fields").exampleValue());
+        assertEquals("1", param(one, "debug").exampleValue());
+    }
+
+    @Test
     void harRequestsBuild() {
         ApiSpec spec = route(HAR, null).result().spec();
         String raw = new RequestBuilder().build(find(spec, "GET", "/v1/users/{id}"),

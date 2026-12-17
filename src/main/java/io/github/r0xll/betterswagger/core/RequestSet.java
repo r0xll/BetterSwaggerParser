@@ -16,7 +16,8 @@ import java.util.Set;
  * parameters, headers are kept minus transport, browser and credential noise, and
  * the body stays as recorded. With ID grouping (captures), ID-like path segments
  * become {@code {id}} path parameters prefilled with the observed value, and
- * repeats of the same method and path are imported once.
+ * repeats of the same method and path are imported once, with the query
+ * parameters of every repeat merged in.
  *
  * <p>Input is untrusted: everything is size-capped and only http(s) URLs are taken.
  */
@@ -25,6 +26,7 @@ final class RequestSet {
     static final int MAX_REQUESTS = 2000;
     static final int MAX_BODY_CHARS = 1024 * 1024;
     static final int MAX_HEADERS = 50;
+    static final int MAX_QUERY_PARAMS = 100;
 
     /** Not worth replaying: set by the transport or the browser, or recomputed by Burp. */
     private static final Set<String> NOISE = Set.of("host", "content-length", "connection", "keep-alive",
@@ -35,7 +37,7 @@ final class RequestSet {
 
     private final boolean groupIds;
     private final List<Endpoint> endpoints = new ArrayList<>();
-    private final Set<String> seen = new LinkedHashSet<>();
+    private final Map<String, Integer> seen = new LinkedHashMap<>(); // method + origin + template -> index
     private final Map<String, Integer> origins = new LinkedHashMap<>();
     private final List<String> warnings = new ArrayList<>();
     private final Set<String> droppedCredentials = new LinkedHashSet<>();
@@ -159,10 +161,13 @@ final class RequestSet {
             }
         }
         String key = m + " " + (origin == null ? "" : origin) + template;
-        if (!seen.add(key)) {
+        Integer known = seen.get(key);
+        if (known != null) {
             duplicates++;
+            mergeQuery(known, params);
             return;
         }
+        seen.put(key, endpoints.size());
         if (origin != null) {
             origins.merge(origin, 1, Integer::sum);
         }
@@ -175,6 +180,31 @@ final class RequestSet {
         endpoints.add(new Endpoint(m, template, label == null ? "" : label, params, List.of(),
                 hasBody ? b : null, hasBody ? (bodyContentType == null || bodyContentType.isBlank()
                 ? "application/octet-stream" : bodyContentType) : null));
+    }
+
+    /** A repeat may carry other query parameters (?role=admin, then ?limit=10): keep them all. */
+    private void mergeQuery(int index, List<Param> repeat) {
+        Endpoint e = endpoints.get(index);
+        List<Param> merged = new ArrayList<>(e.parameters());
+        Set<String> names = new LinkedHashSet<>();
+        long queries = 0;
+        for (Param p : merged) {
+            if (p.in() == Param.Location.QUERY) {
+                names.add(p.name());
+                queries++;
+            }
+        }
+        boolean added = false;
+        for (Param p : repeat) {
+            if (p.in() == Param.Location.QUERY && queries < MAX_QUERY_PARAMS && names.add(p.name())) {
+                merged.add(p);
+                queries++;
+                added = true;
+            }
+        }
+        if (added) {
+            endpoints.set(index, e.withParameters(merged));
+        }
     }
 
     void warn(String warning) {
@@ -197,8 +227,9 @@ final class RequestSet {
             out.add("Only the first " + MAX_REQUESTS + " distinct requests were imported.");
         }
         if (duplicates > 0) {
-            out.add(duplicates + " repeated request(s) to the same method and path were imported once"
-                    + (groupIds ? " (ID-like path segments are grouped as {id} parameters)." : "."));
+            out.add(duplicates + " repeated request(s) to the same method and path were imported once, with their "
+                    + "query parameters merged" + (groupIds ? " (ID-like path segments are grouped as {id} parameters)."
+                    : "."));
         }
         if (skipped > 0) {
             out.add(skipped + " request(s) without an http(s) URL or valid method were skipped.");
